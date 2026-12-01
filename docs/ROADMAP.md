@@ -21,14 +21,15 @@ bugs. Part-time (20 h/week) roughly doubles them.
 - [ ] AC-3/E-AC-3/MP2 on Android: Media3 relies on the device's decoders;
       `video_player` cannot load the Media3 FFmpeg extension. If real devices
       lack them, write our own thin Media3 plugin
-- [ ] Verify whether media_kit's prebuilt libmpv/FFmpeg binaries (desktop,
-      iOS) are LGPL; otherwise build our own
+- [x] Verify whether media_kit's prebuilt libmpv/FFmpeg binaries (desktop,
+      iOS) are LGPL; otherwise build our own: they are (docs/BINARIES.md)
 - [x] Android release APKs (arm64, armv7, x86_64) built; tested on an
       Android TV emulator (API 36): onboarding, D-pad focus, channel list,
       zapping, playback
 - [x] Playback verified on Windows against the mock panel (HLS)
 - [x] Dev flags: `ZAPLINE_DEV_SOURCE`, `ZAPLINE_DEV_AUTOPLAY` (`--dart-define`)
-- [ ] LGPL builds of libmpv/FFmpeg, licences of all binaries documented
+- [x] LGPL builds of libmpv/FFmpeg, licences of all binaries documented
+      (docs/BINARIES.md; iOS relinking still needs legal review)
 - [ ] Prototype measured on a real Fire TV Stick 4K: zapping time, memory,
       MPEG-TS + AC-3 + MP2 playback
 - [ ] Non-code: legal entity, trademark filing, store developer accounts
