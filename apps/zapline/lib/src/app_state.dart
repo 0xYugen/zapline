@@ -150,6 +150,12 @@ List<(Channel, Programme)> Function(ZaplineDatabase) _programmeSearch(
 ) =>
     (db) => db.searchProgrammes(query, from: from, visibility: visibility);
 
+List<Movie> Function(ZaplineDatabase) _movieSearch(String query) =>
+    (db) => db.searchMovies(query);
+
+List<Show> Function(ZaplineDatabase) _showSearch(String query) =>
+    (db) => db.searchShows(query);
+
 /// How channel versions merge: see [AppState._mergeVersionsOf].
 typedef _MergeOptions = ({
   bool merge,
@@ -1760,8 +1766,14 @@ class AppState extends ChangeNotifier {
     offset: offset,
   );
 
-  List<Movie> searchMovies(String q) => db.searchMovies(q);
-  List<Show> searchShows(String q) => db.searchShows(q);
+  /// Off screen: a name is matched anywhere in it, which reads every
+  /// title, tens of milliseconds for 100k films on a TV stick.
+  Future<List<Movie>> searchMovies(String q) => q.trim().length < 2
+      ? Future.value(const [])
+      : _offScreen(_movieSearch(q));
+  Future<List<Show>> searchShows(String q) => q.trim().length < 2
+      ? Future.value(const [])
+      : _offScreen(_showSearch(q));
 
   SourceRecord? _source(String id) =>
       sources.where((s) => s.id == id).firstOrNull;

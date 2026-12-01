@@ -8,7 +8,7 @@ import 'source_record.dart';
 
 part 'vod_store.dart';
 
-const _schemaVersion = 9;
+const _schemaVersion = 10;
 
 /// Migrations from version N to N+1, applied in order.
 const _migrations = <List<String>>[
@@ -105,6 +105,15 @@ const _migrations = <List<String>>[
       fetched_at INTEGER NOT NULL
     ) WITHOUT ROWID''',
     'CREATE INDEX IF NOT EXISTS channels_by_title ON channels(group_title)',
+  ],
+  // 9 -> 10: "Newest" films and series read in index order. The date
+  // index alone left the tie-break on the source's order to a sort, and
+  // providers stamp whole batches with one date.
+  [
+    'DROP INDEX IF EXISTS movies_by_added',
+    'DROP INDEX IF EXISTS shows_by_updated',
+    'CREATE INDEX IF NOT EXISTS movies_newest ON movies(added DESC, sort)',
+    'CREATE INDEX IF NOT EXISTS shows_newest ON shows(updated DESC, sort)',
   ],
 ];
 
@@ -326,7 +335,21 @@ class ZaplineDatabase {
 
   final Database _db;
 
-  void close() => _db.close();
+  void close() {
+    for (final st in _statements.values) {
+      st.close();
+    }
+    _statements.clear();
+    _db.close();
+  }
+
+  /// Statements of the small reads made over and over (a setting, a
+  /// channel by key, now and next for every row on screen), prepared once:
+  /// preparing was about a third of each of these reads.
+  final _statements = <String, PreparedStatement>{};
+
+  ResultSet _selectOften(String sql, List<Object?> args) =>
+      (_statements[sql] ??= _db.prepare(sql, persistent: true)).select(args);
 
   /// Whether [e] is the database being busy (the other connection held
   /// the lock longer than the busy timeout): worth trying again later.
@@ -750,7 +773,7 @@ class ZaplineDatabase {
     String key, {
     ChannelVisibility visibility = ChannelVisibility.all,
   }) {
-    final r = _db.select(
+    final r = _selectOften(
       "SELECT $_cols FROM channels c WHERE c.source_id || '/' || c.id = ? "
       'AND ${_visibleSql(visibility)}',
       [key],
@@ -962,7 +985,7 @@ class ZaplineDatabase {
   // --------------------------------------------------------------- settings
 
   String? setting(String key) {
-    final r = _db.select('SELECT value FROM settings WHERE key = ?', [key]);
+    final r = _selectOften('SELECT value FROM settings WHERE key = ?', [key]);
     return r.isEmpty ? null : r.first['value'] as String;
   }
 
@@ -1951,7 +1974,7 @@ class ZaplineDatabase {
     // The first few programmes not over by [at], in the next 12 hours:
     // enough for now and next even with a few overlapping entries.
     final list = [
-      for (final r in _db.select(
+      for (final r in _selectOften(
         'SELECT p.guide_id, p.start, p.stop, p.title, p.description, '
         'p.category, p.episode, p.icon '
         'FROM epg_map m JOIN programmes p ON p.guide_id = m.guide_id '

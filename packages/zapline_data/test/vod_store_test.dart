@@ -53,6 +53,27 @@ void main() {
     expect(db.movie('s', '2')!.rating, 7);
   });
 
+  test('newest first: same dates keep the source order, undated last', () {
+    db.replaceMovies('s', [
+      movie('1', 'A', null),
+      movie('2', 'B', null, added: 100),
+      movie('3', 'C', null),
+      movie('4', 'D', null, added: 200),
+      movie('5', 'E', null, added: 100),
+    ]);
+    expect(db.movies(newest: true).map((m) => m.name), [
+      'D',
+      'B',
+      'E',
+      'A',
+      'C',
+    ]);
+    expect(db.movies(newest: true, limit: 2, offset: 2).map((m) => m.name), [
+      'E',
+      'A',
+    ]);
+  });
+
   test('playlist series keep their episodes', () {
     db.replaceShows(
       's',

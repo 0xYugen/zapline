@@ -36,6 +36,34 @@ Stream<XmltvItem> _guide(DateTime base) async* {
 }
 
 void main() {
+  test('reads with kept statements see writes from another connection', () {
+    final dir = Directory.systemTemp.createTempSync('zapline_stmts');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/z.db';
+    final app = ZaplineDatabase.open(path);
+    final sync = ZaplineDatabase.open(path);
+    addTearDown(app.close);
+    addTearDown(sync.close);
+    sync.saveSource(
+      const SourceRecord(id: 's', kind: SourceKind.m3u, name: 'S', url: 'u'),
+    );
+
+    expect(app.setting('k'), isNull);
+    expect(app.channelByKey('s/1'), isNull);
+    sync.setSetting('k', 'v');
+    sync.replaceChannels('s', [_ch('s', '1', 'One')]);
+    expect(app.setting('k'), 'v');
+    expect(app.channelByKey('s/1')?.name, 'One');
+    expect(
+      app.channelByKey('s/1', visibility: ChannelVisibility.visible)?.name,
+      'One',
+    );
+    sync.setSetting('k', null);
+    sync.replaceChannels('s', [_ch('s', '1', 'Uno')]);
+    expect(app.setting('k'), isNull);
+    expect(app.channelByKey('s/1')?.name, 'Uno');
+  });
+
   late ZaplineDatabase db;
   final now = DateTime.utc(2026, 10, 24, 20);
 

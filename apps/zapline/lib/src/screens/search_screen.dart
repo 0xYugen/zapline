@@ -70,12 +70,6 @@ class _SearchScreenState extends State<SearchScreen> {
     final scope = widget.scope;
     setState(() {
       _results = scope == SearchScope.live ? widget.state.search(q) : const [];
-      _titles = [
-        if (scope == SearchScope.movies)
-          for (final m in widget.state.searchMovies(q)) VodTitle.movie(m),
-        if (scope == SearchScope.shows)
-          for (final x in widget.state.searchShows(q)) VodTitle.show(x),
-      ];
       // Titles are matched anywhere in the text, so wait for a few letters.
       if (scope != SearchScope.live || q.trim().length < 3) {
         _programmes = const [];
@@ -83,7 +77,11 @@ class _SearchScreenState extends State<SearchScreen> {
         _programmeSearch++;
       }
     });
-    if (scope != SearchScope.live || q.trim().length < 3) return;
+    if (scope != SearchScope.live) {
+      _searchTitles(q, scope);
+      return;
+    }
+    if (q.trim().length < 3) return;
     // The guide is searched off screen: channels show at once, programmes
     // as they're found, unless the text changed meanwhile.
     final asked = ++_programmeSearch;
@@ -108,6 +106,36 @@ class _SearchScreenState extends State<SearchScreen> {
 
   /// Bumped by each search, so a slow, outdated answer is dropped.
   int _programmeSearch = 0;
+
+  /// Films and series are matched anywhere in their names, a scan of
+  /// 100k titles: done off screen, so typing never waits for it.
+  void _searchTitles(String q, SearchScope scope) {
+    final asked = ++_titleSearch;
+    final found = scope == SearchScope.movies
+        ? widget.state
+              .searchMovies(q)
+              .then((l) => [for (final m in l) VodTitle.movie(m)])
+        : widget.state
+              .searchShows(q)
+              .then((l) => [for (final x in l) VodTitle.show(x)]);
+    setState(() => _lookingUp = true);
+    found.then(
+      (titles) {
+        if (!mounted || asked != _titleSearch) return;
+        setState(() {
+          _titles = titles;
+          _lookingUp = false;
+        });
+      },
+      onError: (Object _) {
+        if (mounted && asked == _titleSearch) {
+          setState(() => _lookingUp = false);
+        }
+      },
+    );
+  }
+
+  int _titleSearch = 0;
 
   /// The guide is being searched: not "nothing found" yet.
   bool _lookingUp = false;
