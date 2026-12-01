@@ -351,7 +351,7 @@ class AppState extends ChangeNotifier {
     _favouriteKeys = db.favouriteKeys();
     _hasRecents = db.recents(limit: 1).isNotEmpty;
     // Names of channels that no longer exist pile up otherwise.
-    if (_parsed.length > 200000) _parsed.clear();
+    if (_parsed.length > 60000) _parsed.clear();
   }
 
   // ------------------------------------------------------ preferences
@@ -689,7 +689,7 @@ class AppState extends ChangeNotifier {
   void preferVersion(Channel c) {
     final key = ZaplineDatabase.channelKey(c);
     final versions = versionsOf(c);
-    final choices = settings.versionChoices;
+    final choices = {...settings.versionChoices};
     // Choices are kept under each version's own key: the one picked
     // before, under another version's, would win over this one.
     for (final v in versions) {

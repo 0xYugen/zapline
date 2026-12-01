@@ -21,9 +21,31 @@ class AppSettings {
   String? _get(String key) =>
       _cache.containsKey(key) ? _cache[key] : (_cache[key] = _db.setting(key));
 
+  /// JSON settings already decoded, by key: some are read for every
+  /// channel list merged or every request from a paired phone. Values are
+  /// unmodifiable, so a caller can't change what the next one reads.
+  final _decoded = <String, Object>{};
+
+  T _json<T extends Object>(String key, T Function(Object? json) decode,
+      T empty) {
+    final hit = _decoded[key];
+    if (hit is T) return hit;
+    final raw = _get(key);
+    T value = empty;
+    if (raw != null) {
+      try {
+        value = decode(jsonDecode(raw));
+      } on FormatException {
+        value = empty;
+      }
+    }
+    return _decoded[key] = value;
+  }
+
   /// Kept at once; stored as soon as the database is free.
   void _put(String key, String? value) {
     _cache[key] = value;
+    _decoded.remove(key);
     writeSoon(() => _db.setSetting(key, value));
   }
 
@@ -31,6 +53,7 @@ class AppSettings {
   /// directly (a restored backup).
   void reload() {
     _cache.clear();
+    _decoded.clear();
     language.value = _get('language');
   }
 
@@ -114,43 +137,29 @@ class AppSettings {
   set saveData(bool v) => _put('saveData', '$v');
 
   /// Versions picked by hand: channel key ("source/id") by version key.
-  Map<String, String> get versionChoices {
-    final raw = _get('versionChoices');
-    if (raw == null) return {};
-    try {
-      return (jsonDecode(raw) as Map).map((k, v) => MapEntry('$k', '$v'));
-    } on FormatException {
-      return {};
-    }
-  }
+  Map<String, String> get versionChoices => _map('versionChoices');
 
   set versionChoices(Map<String, String> v) =>
       _put('versionChoices', jsonEncode(v));
 
   /// Channels the user said have no guide, by channel key: not asked
   /// about again when matching guides.
-  Set<String> get noGuideChannels {
-    final raw = _get('noGuideChannels');
-    if (raw == null) return {};
-    try {
-      return {for (final k in jsonDecode(raw) as List) '$k'};
-    } on FormatException {
-      return {};
-    }
-  }
+  Set<String> get noGuideChannels => _json(
+    'noGuideChannels',
+    (json) => Set.unmodifiable({for (final k in json as List) '$k'}),
+    const <String>{},
+  );
 
   set noGuideChannels(Set<String> v) =>
       _put('noGuideChannels', jsonEncode(v.toList()));
 
-  Map<String, String> _map(String key) {
-    final raw = _get(key);
-    if (raw == null) return {};
-    try {
-      return (jsonDecode(raw) as Map).map((k, v) => MapEntry('$k', '$v'));
-    } on FormatException {
-      return {};
-    }
-  }
+  Map<String, String> _map(String key) => _json(
+    key,
+    (json) => Map.unmodifiable(
+      (json as Map).map((k, v) => MapEntry('$k', '$v')),
+    ),
+    const <String, String>{},
+  );
 
   /// "Send to TV", phone side: token by paired device id.
   Map<String, String> get castPairs => _map('castPairs');
