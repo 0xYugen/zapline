@@ -75,13 +75,13 @@ Future<void> _run(String label, Directory dir, {required bool filter}) async {
   ]);
   final wants = db.guideWants();
   final sw = Stopwatch()..start();
-  final r = await db.importGuide(
+  final r = await db.importGuideBatches(
     XmltvParser(
       from: _now.subtract(const Duration(days: 1)),
       to: _now.add(const Duration(days: 7)),
       wanted: filter ? wants.call : null,
       around: _now,
-    ).parseBytes(_xml()),
+    ).parseBytesBatches(_xml()),
     now: _now,
   );
   final ms = sw.elapsedMilliseconds;
