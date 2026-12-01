@@ -1,0 +1,1 @@
+AC-3, E-AC-3 and MP2 sound now plays on devices without their decoder. The guide loads about a third faster, and lists, search and the player redraw less. With the frame-rate option on, the screen keeps its mode between compatible channels and the video waits for the TV to switch. Country prefixes like "IT:" are recognised again.
