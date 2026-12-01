@@ -350,11 +350,14 @@ class _FocusCardState extends State<FocusCard> {
               button: true,
               selected: widget.selected,
               child: _animated
+                  // Only the scale animates: it moves an already drawn
+                  // card. The colours and the shadow change at once, so the
+                  // blurred shadow is drawn once instead of every frame (on
+                  // two cards, the one lit and the one let go).
                   ? AnimatedScale(
                       scale: lit ? 1.04 : 1,
                       duration: const Duration(milliseconds: 100),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 100),
+                      child: Container(
                         padding: widget.padding,
                         decoration: decoration,
                         child: content,

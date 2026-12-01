@@ -63,10 +63,32 @@ class _VodTabState extends State<VodTab> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
+  /// Titles read for this screen, until the catalogue changes: rows that
+  /// scroll back into view, or rebuild, don't query again.
+  final _titleCache = <(String?, bool, int), List<VodTitle>>{};
+  int _titlesAt = -1;
+
   List<VodTitle> _titles({
     String? category,
     bool newest = false,
     int limit = 1 << 30,
+  }) {
+    final s = widget.state;
+    if (_titlesAt != s.version) {
+      _titlesAt = s.version;
+      _titleCache.clear();
+    }
+    return _titleCache[(category, newest, limit)] ??= _readTitles(
+      category: category,
+      newest: newest,
+      limit: limit,
+    );
+  }
+
+  List<VodTitle> _readTitles({
+    required String? category,
+    required bool newest,
+    required int limit,
   }) {
     final s = widget.state;
     return _movies

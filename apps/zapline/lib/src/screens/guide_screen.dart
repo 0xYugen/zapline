@@ -169,7 +169,17 @@ class GuideGridState extends State<GuideGrid> {
   /// Programmes arrived or guide links changed: the visible rows load
   /// again, a few queries.
   void _guideChanged() {
-    if (mounted) setState(_rows.clear);
+    if (!mounted) return;
+    // Fetched channel by channel, only those rows load again (one query
+    // for the lot); the others keep what they have.
+    final keys = widget.state.guideChangedKeys;
+    setState(() {
+      if (keys == null) {
+        _rows.clear();
+      } else {
+        _rows.removeWhere((k, _) => keys.contains(k));
+      }
+    });
   }
 
   @override
@@ -941,6 +951,20 @@ class GuideGridState extends State<GuideGrid> {
     required VoidCallback onPressed,
     VoidCallback? onLongPress,
   }) {
+    // Too narrow for an icon or a word (a programme of a few minutes):
+    // only the card, nothing spilling out of it.
+    if (width < 48) {
+      return FocusCard(
+        focusNode: focusable ? _node(nodeKey) : null,
+        radius: 10,
+        selected: onAir != null,
+        padding: EdgeInsets.zero,
+        onFocused: onFocus,
+        onPressed: onPressed,
+        onLongPress: onLongPress,
+        child: const SizedBox.expand(),
+      );
+    }
     return Builder(
       builder: (context) => FocusCard(
         focusNode: focusable ? _node(nodeKey) : null,
@@ -955,7 +979,8 @@ class GuideGridState extends State<GuideGrid> {
           children: [
             Row(
               children: [
-                if (icon != null) ...[
+                // The icon where it fits beside a few letters.
+                if (icon != null && width >= 80) ...[
                   Icon(icon, size: 18),
                   const SizedBox(width: 6),
                 ],
@@ -1146,68 +1171,78 @@ class _HeroArt extends StatelessWidget {
       0.30,
     );
     // Faded out by masks, not painted over: it then blends into whatever
-    // is under it, with no edge. Drawn once per channel focused.
+    // is under it, with no edge. Painted in one layer and only when the
+    // channel changes: moving between one channel's programmes, the
+    // picture kept from before is used again.
     return RepaintBoundary(
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (r) => const LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
-          // Eased, so the eye finds no line where it ends.
-          colors: [
-            Color(0x00FFFFFF),
-            Color(0x14FFFFFF),
-            Color(0x55FFFFFF),
-            Color(0xB3FFFFFF),
-            Color(0xFFFFFFFF),
-          ],
-          stops: [0, 0.18, 0.4, 0.65, 0.9],
-        ).createShader(r),
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (r) => const LinearGradient(
-            colors: [Color(0x00FFFFFF), Color(0x99FFFFFF), Color(0xFFFFFFFF)],
-            stops: [0, 0.45, 1],
-          ).createShader(r),
-          // Painted short of the left and bottom edges, where the masks are
-          // clear anyway: an edge between two pixels would otherwise leave
-          // a one-pixel seam of unmasked colour.
-          child: Padding(
-            padding: const EdgeInsets.only(left: 2, bottom: 2),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [a.toColor(), b.toColor()],
-                    ),
-                  ),
-                ),
-                const Align(
-                  alignment: Alignment(0.45, -0.35),
-                  child: FractionallySizedBox(
-                    widthFactor: 0.42,
-                    child: AspectRatio(
-                      aspectRatio: 1,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color(0x14FFFFFF),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+      child: SizedBox.expand(
+        child: CustomPaint(painter: _HeroPainter(a.toColor(), b.toColor())),
       ),
     );
   }
+}
+
+class _HeroPainter extends CustomPainter {
+  _HeroPainter(this.a, this.b);
+
+  final Color a;
+  final Color b;
+
+  // Eased, so the eye finds no line where it ends.
+  static const _fadeUp = LinearGradient(
+    begin: Alignment.bottomCenter,
+    end: Alignment.topCenter,
+    colors: [
+      Color(0x00FFFFFF),
+      Color(0x14FFFFFF),
+      Color(0x55FFFFFF),
+      Color(0xB3FFFFFF),
+      Color(0xFFFFFFFF),
+    ],
+    stops: [0, 0.18, 0.4, 0.65, 0.9],
+  );
+  static const _fadeLeft = LinearGradient(
+    colors: [Color(0x00FFFFFF), Color(0x99FFFFFF), Color(0xFFFFFFFF)],
+    stops: [0, 0.45, 1],
+  );
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final all = Offset.zero & size;
+    canvas.saveLayer(all, Paint());
+    // Painted short of the left and bottom edges, where the masks are
+    // clear anyway: an edge between two pixels would otherwise leave a
+    // one-pixel seam of unmasked colour.
+    final art = Rect.fromLTRB(2, 0, size.width, size.height - 2);
+    canvas.drawRect(
+      art,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [a, b],
+        ).createShader(art),
+    );
+    // A faint disc, a little right of centre and up.
+    final d = art.width * 0.42;
+    final centre = Offset(
+      art.left + (0.45 + 1) / 2 * (art.width - d) + d / 2,
+      art.top + (-0.35 + 1) / 2 * (art.height - d) + d / 2,
+    );
+    canvas.drawCircle(centre, d / 2, Paint()..color = const Color(0x14FFFFFF));
+    for (final mask in [_fadeUp, _fadeLeft]) {
+      canvas.drawRect(
+        all,
+        Paint()
+          ..blendMode = BlendMode.dstIn
+          ..shader = mask.createShader(all),
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_HeroPainter old) => old.a != a || old.b != b;
 }
 
 class _Details extends StatelessWidget {

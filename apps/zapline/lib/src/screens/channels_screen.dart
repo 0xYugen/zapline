@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zapline_core/zapline_core.dart';
+import 'package:zapline_data/zapline_data.dart' show SourceRecord;
 
 import '../app_state.dart';
 import '../countries.dart';
@@ -75,6 +76,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   void initState() {
     super.initState();
     widget.state.lastPlayed.addListener(_backFromPlayer);
+    widget.state.addListener(_stateChanged);
     // `autofocus` is ignored when the previous screen still held focus while
     // this one was built, so request it explicitly after the first frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -126,6 +128,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   @override
   void dispose() {
     widget.state.lastPlayed.removeListener(_backFromPlayer);
+    widget.state.removeListener(_stateChanged);
     _previewTimer?.cancel();
     _menuFirst.dispose();
     for (final n in _groupNodes.values) {
@@ -167,6 +170,32 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   }
 
   bool get _locked => _group != null && widget.state.isLocked(_group!);
+
+  /// Counts the app state's changes: what is built from it is built again
+  /// only when it changed, not each time focus moves between menu, groups
+  /// and grid.
+  int _stateTick = 0;
+  void _stateChanged() => _stateTick++;
+
+  /// The grid as last built, and what it was built from: the same widget
+  /// given again, Flutter leaves the grid and its rows as they are.
+  Widget? _gridPart;
+  (int, List<Channel>, String)? _gridPartFor;
+
+  /// A source whose last update failed, read once per state change (one
+  /// setting per source).
+  SourceRecord? _failed;
+  int _failedAt = -1;
+  SourceRecord? get _failedSource {
+    if (_failedAt != _stateTick) {
+      _failedAt = _stateTick;
+      final state = widget.state;
+      _failed = state.sources
+          .where((s) => state.syncFailure(s.id) != null)
+          .firstOrNull;
+    }
+    return _failed;
+  }
 
   void _play(List<Channel> list, int index) {
     Navigator.of(context).push(
@@ -303,6 +332,31 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     _ => g,
   };
 
+  Widget _gridFor(List<Channel> visible, String caption) {
+    final key = (_stateTick, visible, caption);
+    final was = _gridPartFor;
+    if (_gridPart != null &&
+        was != null &&
+        was.$1 == key.$1 &&
+        identical(was.$2, visible) &&
+        was.$3 == caption) {
+      return _gridPart!;
+    }
+    _gridPartFor = key;
+    final state = widget.state;
+    return _gridPart = _part(
+      _Area.grid,
+      GuideGrid(
+        key: _grid,
+        state: state,
+        channels: visible,
+        caption: caption,
+        onExitLeft: _toGroups,
+        onLongPress: (c) => showChannelActions(context, state, c),
+      ),
+    );
+  }
+
   Widget _build(BuildContext context) {
     final state = widget.state;
     final l = context.l10n;
@@ -379,17 +433,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
             )
           : visible.isEmpty
           ? _Message(icon: Icons.tv_off_rounded, title: l.noChannelsInGroup)
-          : _part(
-              _Area.grid,
-              GuideGrid(
-                key: _grid,
-                state: state,
-                channels: visible,
-                caption: _groupName(_group),
-                onExitLeft: _toGroups,
-                onLongPress: (c) => showChannelActions(context, state, c),
-              ),
-            ),
+          : _gridFor(visible, _groupName(_group)),
     );
 
     // Back goes up a level, grid → groups → menu, before leaving the app.
@@ -429,10 +473,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
                   ),
                   text: l.updatingList,
                 )
-              else if (state.sources
-                      .where((s) => state.syncFailure(s.id) != null)
-                      .firstOrNull
-                  case final failed?)
+              else if (_failedSource case final failed?)
                 _Badge(
                   leading: const Icon(
                     Icons.error_outline_rounded,

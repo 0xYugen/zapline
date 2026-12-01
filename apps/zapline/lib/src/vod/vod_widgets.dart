@@ -1,6 +1,9 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+
+import '../widgets/focus_card.dart' show revealFocused;
+
 import 'package:zapline_core/zapline_core.dart';
 import 'package:zapline_data/zapline_data.dart';
 
@@ -246,13 +249,10 @@ class _PosterCardState extends State<PosterCard> {
         onTap: widget.onTap,
         onFocusChange: (f) {
           setState(() => _focused = f);
-          if (f) {
-            Scrollable.ensureVisible(
-              context,
-              alignment: 0.5,
-              duration: const Duration(milliseconds: 150),
-            );
-          }
+          // Just enough to show it, jumping while a key is held: centring
+          // with an animation on every press queued animations on both the
+          // row and the page.
+          if (f) revealFocused(context);
         },
         focusColor: Colors.transparent,
         borderRadius: BorderRadius.circular(10),
