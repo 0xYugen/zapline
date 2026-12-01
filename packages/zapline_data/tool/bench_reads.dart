@@ -82,8 +82,11 @@ Future<void> main(List<String> args) async {
   db.setSetting('clock24h', 'true');
   db.maintain();
 
-  _time('movies(newest) first page', () => db.movies(newest: true, limit: 60),
-      runs: 20);
+  _time(
+    'movies(newest) first page',
+    () => db.movies(newest: true, limit: 60),
+    runs: 20,
+  );
   _time(
     'movies(newest) page 50',
     () => db.movies(newest: true, limit: 60, offset: 3000),
