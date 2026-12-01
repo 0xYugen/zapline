@@ -61,6 +61,7 @@ class M3uParser {
   M3uParser();
 
   static final _attr = RegExp(r'([A-Za-z0-9_-]+)="([^"]*)"');
+  static final _space = RegExp(r'\s');
 
   M3uHeader _header = const M3uHeader({});
 
@@ -107,7 +108,10 @@ class M3uParser {
       final meta = commaIdx < 0 ? body : body.substring(0, commaIdx);
       s.title = commaIdx < 0 ? '' : body.substring(commaIdx + 1).trim();
       s.attributes = _parseAttributes(meta);
-      s.duration = int.tryParse(meta.split(RegExp(r'\s')).first) ?? -1;
+      // The duration is the first word: cut there rather than split the
+      // whole attribute string, once per channel of a 50k-line playlist.
+      final space = _space.firstMatch(meta)?.start ?? meta.length;
+      s.duration = int.tryParse(meta.substring(0, space)) ?? -1;
       s.open = true;
       return null;
     }

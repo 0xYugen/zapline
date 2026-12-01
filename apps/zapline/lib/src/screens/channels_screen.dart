@@ -467,9 +467,13 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
               // server): said here, details in Settings.
               if (state.isSyncing && visible.isNotEmpty)
                 _Badge(
-                  leading: const SizedBox.square(
-                    dimension: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                  // Its own layer: the spinner turns 60 times a second for
+                  // the whole sync, and would repaint the home each time.
+                  leading: const RepaintBoundary(
+                    child: SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
                   ),
                   text: l.updatingList,
                 )
@@ -519,7 +523,12 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
                       right: _toGroups,
                       _SideMenu(
                         wide: wide,
-                        syncing: state.isSyncing,
+                        // One spinner at a time: the badge's when it shows,
+                        // the big one while a list first loads.
+                        syncing:
+                            state.isSyncing &&
+                            loaded != null &&
+                            visible.isEmpty,
                         items: [
                           _MenuEntry(
                             focusNode: _menuFirst,
@@ -666,11 +675,13 @@ class _SideMenu extends StatelessWidget {
               child: Row(
                 children: [
                   if (syncing)
-                    const SizedBox.square(
-                      dimension: 38,
-                      child: Padding(
-                        padding: EdgeInsets.all(9),
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                    const RepaintBoundary(
+                      child: SizedBox.square(
+                        dimension: 38,
+                        child: Padding(
+                          padding: EdgeInsets.all(9),
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
                       ),
                     )
                   else

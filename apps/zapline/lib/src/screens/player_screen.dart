@@ -173,6 +173,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Programme? _restartable;
   Timer? _clock;
 
+  /// Bumped when what's on was read again (the clock, guides arriving):
+  /// the info bar and the channel list redraw, not the whole screen with
+  /// the picture under it.
+  final _guideShown = ValueNotifier<int>(0);
+
+  /// Bumped when the channel shown or the zap time changes: the info bar
+  /// (or the phone's controls) redraw alone.
+  final _infoShown = ValueNotifier<int>(0);
+
+  /// The channel list as last built; built again only when it opens or the
+  /// channel changes, so the screen's other changes leave it be.
+  _ChannelList? _listShown;
+
   /// How far a vertical drag on the picture went; `null` when it started
   /// at the top edge (the system bar) and must not zap.
   double? _dragFrom;
@@ -293,7 +306,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           }
           if (_zapWatch.isRunning) {
             _zapWatch.stop();
-            setState(() => _lastZap = _zapWatch.elapsed);
+            _lastZap = _zapWatch.elapsed;
+            _infoShown.value++;
           }
         }),
       )
@@ -312,7 +326,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         }),
       );
     _clock = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(_readGuide);
+      if (mounted) _guideChanged();
     });
     _readGuide();
     _open();
@@ -382,11 +396,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _engine.dispose();
     _focus.dispose();
     _spinner.dispose();
+    _guideShown.dispose();
+    _infoShown.dispose();
     super.dispose();
   }
 
   void _guideArrived() {
-    if (mounted) setState(_readGuide);
+    if (mounted) _guideChanged();
+  }
+
+  void _guideChanged() {
+    _readGuide();
+    _guideShown.value++;
   }
 
   void _fullScreenChanged() {
@@ -462,16 +483,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _retriesReset?.cancel();
     _stallTimer?.cancel();
     _startedAt = null;
+    final retriesWere = _retries;
     if (!retry) _retries = 0;
     final replay = _replay;
     final url = replay == null
         ? widget.state.playable(_channel).streamUrl
         : widget.state.catchupUrl(_channel, replay);
-    setState(() {
-      _error = url == null ? _noArchive : null;
-      _lastZap = null;
-      _readGuide();
-    });
+    _channelShown(url == null ? _noArchive : null, retriesWere);
     if (!retry) _showOverlay();
     // Stop first so a late position event from the old stream cannot end
     // the measurement early.
@@ -618,13 +636,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _opening = true;
     _stalled = false;
     _updateSpinner();
-    setState(() {
-      _error = null;
-      _lastZap = null;
-      _readGuide();
-    });
+    _channelShown(null, _retries);
     _showOverlay();
     _zapTimer = Timer(_zapPause, _open);
+  }
+
+  /// Another channel is shown (opened, or passed in a burst of zaps): its
+  /// programme is read and the info bar redraws. The whole screen only
+  /// when an error comes or goes, the reconnecting count went, or the
+  /// channel list is open (its current row moves).
+  void _channelShown(String? error, int retriesWere) {
+    _lastZap = null;
+    _readGuide();
+    if (error != _error || _retries != retriesWere || _list) {
+      setState(() {
+        _error = error;
+        _listShown = null;
+      });
+    }
+    _infoShown.value++;
   }
 
   void _goTo(int index, [List<Channel>? list]) {
@@ -681,7 +711,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _showOverlay() {
     _hideTimer?.cancel();
-    setState(() => _overlay = true);
+    // Already up: only its time restarts.
+    if (!_overlay) setState(() => _overlay = true);
     _hideTimer = Timer(const Duration(seconds: 5), () {
       if (mounted) setState(() => _overlay = false);
     });
@@ -830,12 +861,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _hideTimer?.cancel();
     setState(() {
       _list = true;
+      _listShown = null;
       _overlay = false;
     });
   }
 
   void _closeList() {
-    setState(() => _list = false);
+    setState(() {
+      _list = false;
+      _listShown = null;
+    });
     _focus.requestFocus();
   }
 
@@ -1103,7 +1138,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Widget build(BuildContext context) {
     // Showing again: drawn before it slides in.
     if (_overlay) _infoBarGone = false;
-    final c = _channel;
     final fullScreen = DesktopWindow.fullScreen.value;
     final mini = DesktopWindow.mini.value;
     // A phone's picture-in-picture or the desktop mini player: the
@@ -1230,7 +1264,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           child: AnimatedOpacity(
                             opacity: _overlay ? 1 : 0,
                             duration: const Duration(milliseconds: 180),
-                            child: _phoneControls(c),
+                            child: ListenableBuilder(
+                              listenable: Listenable.merge([
+                                _guideShown,
+                                _infoShown,
+                              ]),
+                              builder: (context, _) => _phoneControls(_channel),
+                            ),
                           ),
                         ),
                       )
@@ -1252,10 +1292,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         child: Visibility(
                           visible: _overlay || !_infoBarGone,
                           maintainState: true,
-                          // Rebuild when switching between mouse and keys.
+                          // Rebuild when switching between mouse and keys,
+                          // and when what's on or the zap time change.
                           child: ListenableBuilder(
-                            listenable: InputMode.instance,
-                            builder: (context, _) => _infoBar(c),
+                            listenable: Listenable.merge([
+                              InputMode.instance,
+                              _guideShown,
+                              _infoShown,
+                            ]),
+                            builder: (context, _) => _infoBar(_channel),
                           ),
                         ),
                       ),
@@ -1274,10 +1319,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         width: MediaQuery.sizeOf(context).width < 480
                             ? MediaQuery.sizeOf(context).width
                             : 400,
-                        child: _ChannelList(
+                        // The same widget while nothing it shows changed:
+                        // the overlay hiding, say, doesn't rebuild every row.
+                        child: _listShown ??= _ChannelList(
                           state: widget.state,
                           channels: _channels,
                           current: _index,
+                          guide: _guideShown,
                           onSelected: (i) {
                             _closeList();
                             _goTo(i);
@@ -2154,12 +2202,16 @@ class _ChannelList extends StatefulWidget {
     required this.state,
     required this.channels,
     required this.current,
+    required this.guide,
     required this.onSelected,
   });
 
   final AppState state;
   final List<Channel> channels;
   final int current;
+
+  /// Ticks when what's on may have changed (the clock, guides arriving).
+  final Listenable guide;
   final ValueChanged<int> onSelected;
 
   @override
@@ -2197,70 +2249,75 @@ class _ChannelListState extends State<_ChannelList> {
   Widget build(BuildContext context) => Container(
     color: ZaplineColors.ground.withValues(alpha: 0.94),
     child: FocusTraversalGroup(
-      child: ListView.builder(
-        controller: _scroll,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        itemCount: widget.channels.length,
-        itemExtent: scaledExtent(context, _rowHeight),
-        itemBuilder: (context, i) {
-          final c = widget.channels[i];
-          final (now, _) = widget.state.nowNext(c);
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: FocusCard(
-              focusNode: i == widget.current ? _currentFocus : null,
-              selected: i == widget.current,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              onPressed: () => widget.onSelected(i),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 44,
-                    child: Text(
-                      '${widget.state.channelNumber(c, i)}',
-                      style: const TextStyle(
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  ChannelLogo(channel: c, width: 48, height: 34),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.state.displayName(c),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w500),
-                        ),
-                        if (now != null)
-                          // The card's own colour, faded: readable on the
-                          // focused row without a layer per row.
-                          Builder(
-                            builder: (context) => Text(
-                              now.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: DefaultTextStyle.of(context).style.color
-                                    ?.withValues(alpha: 0.75),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+      child: ListenableBuilder(
+        listenable: widget.guide,
+        builder: (context, _) => _rows(context),
       ),
     ),
+  );
+
+  Widget _rows(BuildContext context) => ListView.builder(
+    controller: _scroll,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+    itemCount: widget.channels.length,
+    itemExtent: scaledExtent(context, _rowHeight),
+    itemBuilder: (context, i) {
+      final c = widget.channels[i];
+      final (now, _) = widget.state.nowNext(c);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: FocusCard(
+          focusNode: i == widget.current ? _currentFocus : null,
+          selected: i == widget.current,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          onPressed: () => widget.onSelected(i),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 44,
+                child: Text(
+                  '${widget.state.channelNumber(c, i)}',
+                  style: const TextStyle(
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              ChannelLogo(channel: c, width: 48, height: 34),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.state.displayName(c),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w500),
+                    ),
+                    if (now != null)
+                      // The card's own colour, faded: readable on the
+                      // focused row without a layer per row.
+                      Builder(
+                        builder: (context) => Text(
+                          now.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: DefaultTextStyle.of(context).style.color
+                                ?.withValues(alpha: 0.75),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
   );
 }
 

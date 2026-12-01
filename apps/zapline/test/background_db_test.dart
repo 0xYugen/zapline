@@ -8,7 +8,7 @@ import 'helpers.dart';
 
 /// Plain `test`: real isolates, each with its own connection to the file.
 void main() {
-  test('guide search and guide links run on another isolate', () async {
+  test('guide and title search, guide links run on another isolate', () async {
     // Jobs still running on other isolates hold the database files open.
     var running = 0;
     DatabaseRunner tracked(DatabaseRunner run) => <R>(job) async {
@@ -26,6 +26,7 @@ void main() {
     addTearDown(db.close);
     final state = fakeState(
       count: 5,
+      vod: true,
       database: db,
       background: tracked(isolateDatabaseRunner(path)),
     );
@@ -36,6 +37,12 @@ void main() {
     final found = await state.searchProgrammes('Show 3');
     expect(found, isNotEmpty);
     expect(found.every((e) => e.$2.title.startsWith('Show 3')), isTrue);
+
+    // Films and series are matched off screen too (a full scan).
+    final films = await state.searchMovies('film 1');
+    expect(films.map((m) => m.name), contains('IT - Film 12 (2012)'));
+    expect(await state.searchMovies('f'), isEmpty);
+    expect((await state.searchShows('serie 3')).single.name, 'Serie 3');
 
     // Restoring on another device links guides there off screen too.
     final otherPath = '${dir.path}/other.db';

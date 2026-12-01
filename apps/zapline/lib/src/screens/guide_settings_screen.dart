@@ -124,10 +124,9 @@ class _GuideSettingsScreenState extends State<GuideSettingsScreen> {
     );
     if (choice == null || !mounted) return;
     if (choice.value == 0) {
-      final epg = await pickFreeEpg(
-        context,
-        first: _state.likelyFreeEpg(widget.sourceId),
-      );
+      final likely = await _state.likelyFreeEpgReady(widget.sourceId);
+      if (!mounted) return;
+      final epg = await pickFreeEpg(context, first: likely);
       if (epg == null || !mounted) return;
       _snack(l.loadingFreeEpg(_countryOf(epg)));
       try {
@@ -297,7 +296,8 @@ class _GuideSettingsScreenState extends State<GuideSettingsScreen> {
       final s = _source;
       final cov = _state.coverage(s.id);
       final status = _state.guideStatus(s.id);
-      final missing = _state.channelsNeedingGuide(s.id).length;
+      // Worked out off screen for a large playlist: nothing said till then.
+      final missing = _state.channelsNeedingGuide(s.id)?.length ?? 0;
       final guides = _guides(l, s);
       final syncing = _state.syncingSourceId == s.id;
       return AdaptivePage(

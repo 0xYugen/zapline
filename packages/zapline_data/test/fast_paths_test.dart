@@ -431,7 +431,7 @@ void main() {
     ZaplineDatabase.open(path).close();
     final check = sqlite3.open(path);
     addTearDown(check.close);
-    expect(check.userVersion, 9);
+    expect(check.userVersion, 10);
     expect(check.select('SELECT count(*) AS n FROM programmes').first['n'], 0);
     expect(
       check.select('SELECT synced_at FROM sources').single['synced_at'],
@@ -493,6 +493,45 @@ void main() {
       plan("SELECT name FROM channels WHERE group_title = 'g'"),
       contains('INDEX channels_by_title'),
     );
+    // "Newest" films and series in index order, with no sort: undated
+    // titles (every playlist film) would be one 100k-row tie to sort.
+    expect(
+      plan('SELECT * FROM movies ORDER BY added DESC, sort LIMIT 60'),
+      allOf(contains('INDEX movies_newest'), isNot(contains('TEMP'))),
+    );
+    expect(
+      plan('SELECT * FROM shows ORDER BY updated DESC, sort LIMIT 60'),
+      allOf(contains('INDEX shows_newest'), isNot(contains('TEMP'))),
+    );
+  });
+
+  test('a version 9 database gets the newest-first indexes', () {
+    final dir = Directory.systemTemp.createTempSync('zapline_v9');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/z.db';
+    ZaplineDatabase.open(path).close();
+    final raw = sqlite3.open(path)
+      ..execute('DROP INDEX movies_newest')
+      ..execute('DROP INDEX shows_newest')
+      ..execute('CREATE INDEX movies_by_added ON movies(added)')
+      ..execute('CREATE INDEX shows_by_updated ON shows(updated)')
+      ..userVersion = 9;
+    raw.close();
+
+    ZaplineDatabase.open(path).close();
+    final check = sqlite3.open(path);
+    addTearDown(check.close);
+    expect(check.userVersion, 10);
+    final indexes = {
+      for (final r in check.select(
+        "SELECT name FROM sqlite_master WHERE type = 'index' "
+        "AND tbl_name IN ('movies', 'shows')",
+      ))
+        r['name'] as String,
+    };
+    expect(indexes, containsAll(['movies_newest', 'shows_newest']));
+    expect(indexes, isNot(contains('movies_by_added')));
+    expect(indexes, isNot(contains('shows_by_updated')));
   });
 
   test('rebuildGuideLinks rewrites only what changed', () async {

@@ -12,7 +12,7 @@ import 'free_epg_picker.dart';
 Future<void> offerFreeEpgIfUseful(BuildContext context, AppState state) async {
   final source = state.takeEpgSuggestion();
   if (source == null) return;
-  final epg = state.likelyFreeEpg(source.id) ?? suggestedFreeEpg();
+  final epg = await state.likelyFreeEpgReady(source.id) ?? suggestedFreeEpg();
   if (epg == null || !context.mounted) return;
   final l = context.l10n;
   final cov = state.coverage(source.id);

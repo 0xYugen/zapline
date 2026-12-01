@@ -76,6 +76,15 @@ class _Engine extends FakeEngine {
 
   @override
   Stream<String> get errors => _errors.stream;
+
+  /// How often the screen around the picture was rebuilt.
+  int pictureBuilds = 0;
+
+  @override
+  Widget buildView({BoxFit fit = BoxFit.contain}) {
+    pictureBuilds++;
+    return super.buildView(fit: fit);
+  }
 }
 
 Future<(AppState, _Engine)> _player(
@@ -397,5 +406,31 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(find.text('Audio'), findsOneWidget);
+  });
+
+  testWidgets('zaps, the clock and guides redraw the info bar alone', (
+    tester,
+  ) async {
+    final (state, engine) = await _player(tester);
+    await tester.pump(const Duration(milliseconds: 500));
+    final builds = engine.pictureBuilds;
+
+    // The info bar is up: a zap redraws it, not the screen.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(engine.opened, ['1.ts', '2.ts']);
+    expect(find.text('Channel 2'), findsOneWidget);
+    expect(find.textContaining('Show 2.0'), findsWidgets);
+    state.guideVersion.value++;
+    await tester.pump();
+    expect(engine.pictureBuilds, builds);
+
+    // Hidden, it comes back with the next zap: that redraws the screen.
+    await tester.pump(const Duration(seconds: 6));
+    expect(engine.pictureBuilds, builds + 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Channel 3'), findsOneWidget);
+    expect(engine.pictureBuilds, builds + 2);
   });
 }
