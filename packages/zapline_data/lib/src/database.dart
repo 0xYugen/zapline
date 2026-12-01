@@ -1076,6 +1076,22 @@ class ZaplineDatabase {
     int batchSize = 10000,
     Set<String>? claimed,
     DateTime? now,
+  }) => importGuideBatches(
+    items.map((item) => [item]),
+    batchSize: batchSize,
+    claimed: claimed,
+    now: now,
+  );
+
+  /// [importGuide], with the items coming in lists, as
+  /// [XmltvParser.parseBytesBatches] reads them: a guide has a million of
+  /// them, and handing each down a stream on its own costs more than
+  /// storing it.
+  Future<GuideImportResult> importGuideBatches(
+    Stream<List<XmltvItem>> batches, {
+    int batchSize = 10000,
+    Set<String>? claimed,
+    DateTime? now,
   }) async {
     final taken = claimed ?? <String>{};
     final mine = <String, int>{};
@@ -1086,6 +1102,8 @@ class ZaplineDatabase {
     // programmes.
     final pending = <_GuideWrite>[];
     var channels = 0, programmes = 0;
+    String? lastChannel;
+    var lastId = '';
 
     void flush() {
       if (pending.isEmpty) return;
@@ -1127,50 +1145,57 @@ class ZaplineDatabase {
       pending.clear();
     }
 
-    await for (final item in items) {
-      switch (item) {
-        case XmltvChannel c:
-          pending.add(
-            _GuideWrite(_GuideWriteKind.channel, [
-              c.id.toLowerCase(),
-              c.displayNames.join('\n'),
-              c.iconUrl?.toString(),
-            ]),
-          );
-          channels++;
-        case XmltvProgramme(:final programme):
-          final p = programme;
-          // Ids compare without case: "Rai1.it" and "rai1.it" are one.
-          final id = p.channelId.toLowerCase();
-          final start = _secs(p.start);
-          final first = mine[id];
-          if (first == null) {
-            // Another guide of this sync already has this channel.
-            if (taken.contains(id)) continue;
-            mine[id] = start;
-            taken.add(id);
-          } else if (start < first) {
-            mine[id] = start;
-          }
-          (brought[id] ??= []).add(start);
-          pending.add(
-            _GuideWrite(_GuideWriteKind.programme, [
-              id,
-              start,
-              _secs(p.stop),
-              p.title,
-              p.description,
-              p.category,
-              p.episode,
-              p.iconUrl?.toString(),
-            ]),
-          );
-          programmes++;
-      }
-      if (pending.length >= batchSize) {
-        flush();
-        // Let the app's isolate in between two batches.
-        await Future<void>.delayed(Duration.zero);
+    await for (final batch in batches) {
+      for (final item in batch) {
+        switch (item) {
+          case XmltvChannel c:
+            pending.add(
+              _GuideWrite(_GuideWriteKind.channel, [
+                c.id.toLowerCase(),
+                c.displayNames.join('\n'),
+                c.iconUrl?.toString(),
+              ]),
+            );
+            channels++;
+          case XmltvProgramme(:final programme):
+            final p = programme;
+            // Ids compare without case: "Rai1.it" and "rai1.it" are one.
+            // A channel's programmes come one after the other.
+            if (p.channelId != lastChannel) {
+              lastChannel = p.channelId;
+              lastId = p.channelId.toLowerCase();
+            }
+            final id = lastId;
+            final start = _secs(p.start);
+            final first = mine[id];
+            if (first == null) {
+              // Another guide of this sync already has this channel.
+              if (taken.contains(id)) continue;
+              mine[id] = start;
+              taken.add(id);
+            } else if (start < first) {
+              mine[id] = start;
+            }
+            (brought[id] ??= []).add(start);
+            pending.add(
+              _GuideWrite(_GuideWriteKind.programme, [
+                id,
+                start,
+                _secs(p.stop),
+                p.title,
+                p.description,
+                p.category,
+                p.episode,
+                p.iconUrl?.toString(),
+              ]),
+            );
+            programmes++;
+        }
+        if (pending.length >= batchSize) {
+          flush();
+          // Let the app's isolate in between two batches.
+          await Future<void>.delayed(Duration.zero);
+        }
       }
     }
     flush();

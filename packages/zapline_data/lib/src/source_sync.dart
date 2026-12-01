@@ -533,28 +533,35 @@ class SourceSync {
                   return false;
                 },
           around: now.subtract(shift),
-        ).parseBytes(_maybeGunzip(res.stream)).map((item) {
-          if (item is! XmltvProgramme) return item;
-          if (++count % 2000 == 0) {
+        ).parseBytesBatches(_maybeGunzip(res.stream)).map((items) {
+          final before = count;
+          for (final item in items) {
+            if (item is XmltvProgramme) count++;
+          }
+          if (count ~/ 2000 != before ~/ 2000) {
             onProgress?.call(
               SyncProgress(SyncStage.guide, count: count, message: url.host),
             );
           }
-          return shift == Duration.zero
-              ? item
-              : XmltvProgramme(item.programme.shifted(shift));
+          if (shift == Duration.zero) return items;
+          return [
+            for (final item in items)
+              item is XmltvProgramme
+                  ? XmltvProgramme(item.programme.shifted(shift))
+                  : item,
+          ];
         });
     // A download cut short or a broken bit of XML keeps what came before
     // it; the guide only fails when nothing at all could be read.
     final safe = items.transform(
-      StreamTransformer<XmltvItem, XmltvItem>.fromHandlers(
+      StreamTransformer<List<XmltvItem>, List<XmltvItem>>.fromHandlers(
         handleError: (e, st, sink) {
           failure ??= e;
           sink.close();
         },
       ),
     );
-    final r = await db.importGuide(safe, claimed: claimed, now: now);
+    final r = await db.importGuideBatches(safe, claimed: claimed, now: now);
     claimed.removeAll(unwanted);
     if (r.programmes == 0 && failure != null) throw failure!;
     // Only a guide that arrived whole is worth keeping as is next time.
