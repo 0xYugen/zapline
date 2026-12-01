@@ -68,7 +68,7 @@ void main() {
     );
   });
 
-  test('the source tells which country its channels are from', () {
+  test('the source tells which country its channels are from', () async {
     expect(
       _withChannels([
         ('IT: Rai 1 HD', null),
@@ -77,6 +77,12 @@ void main() {
         ('Sky Uno', 'ITA | Intrattenimento'),
         ('UK: BBC One', null),
       ]).likelyFreeEpg('s')!.code,
+      'it',
+    );
+    expect(
+      (await _withChannels([('IT: Rai 1 HD', null), ('IT | Canale 5', null)])
+              .likelyFreeEpgReady('s'))!
+          .code,
       'it',
     );
     // Names that merely start with letters are not country tags.

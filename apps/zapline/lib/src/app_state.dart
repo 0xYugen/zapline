@@ -178,6 +178,10 @@ _channelJob(
       options.acrossSources ? db.guideLinks() : null,
     );
 
+/// [AppState._likelyCountryOf] on another isolate.
+String? Function(ZaplineDatabase) _likelyCountryJob(String sourceId) =>
+    (db) => AppState._likelyCountryOf(db, sourceId);
+
 /// [AppState._needingGuideOf] on another isolate.
 List<Channel> Function(ZaplineDatabase) _needingGuideJob(
   String sourceId,
@@ -1112,30 +1116,86 @@ class AppState extends ChangeNotifier {
 
   /// Channels of [sourceId] worth matching to a guide: shown, without a
   /// guide in any of their versions, and not marked as having none.
-  List<Channel> channelsNeedingGuide(String sourceId) {
-    // Screens ask on every redraw; a large source's channels load once per
-    // change of the channels, guide links or "no guide" marks.
-    final key = (version, guideVersion.value, settings.noGuideChannels.length);
+  /// A large playlist's are worked out off screen (every channel is read
+  /// and merged): meanwhile the last answer, or `null` before the first,
+  /// and listeners are told when they're here.
+  List<Channel>? channelsNeedingGuide(String sourceId) {
+    // Screens ask on every redraw; worked out again only once the
+    // channels, guide links or "no guide" marks change.
+    final key = _needingGuideKey;
     final cached = _needingGuide[sourceId];
     if (cached != null && cached.$1 == key) return cached.$2;
-    final list = _channelsNeedingGuide(sourceId);
-    _needingGuide[sourceId] = (key, list);
-    return list;
+    if (_small) {
+      final o = _mergeOptions;
+      final list = _needingGuideOf(
+        db,
+        sourceId,
+        _visibility,
+        o,
+        settings.noGuideChannels,
+        o.acrossSources ? db.guideLinks() : null,
+      );
+      _needingGuide[sourceId] = (key, list);
+      return list;
+    }
+    unawaited(channelsNeedingGuideReady(sourceId));
+    return cached?.$2;
   }
+
+  /// [channelsNeedingGuide] once it's worked out.
+  Future<List<Channel>> channelsNeedingGuideReady(String sourceId) {
+    final key = _needingGuideKey;
+    final cached = _needingGuide[sourceId];
+    if (cached != null && cached.$1 == key) return Future.value(cached.$2);
+    if (_small) return Future.value(channelsNeedingGuide(sourceId));
+    final running = _needingGuideRuns[sourceId];
+    if (running != null && running.$1 == key) return running.$2;
+    final o = _mergeOptions;
+    final job = _offScreen(
+      _needingGuideJob(
+        sourceId,
+        _visibility,
+        o,
+        settings.noGuideChannels,
+        o.acrossSources,
+      ),
+    );
+    _needingGuideRuns[sourceId] = (key, job);
+    job.then(
+      (list) {
+        if (_needingGuideRuns[sourceId]?.$1 == key) {
+          _needingGuideRuns.remove(sourceId);
+        }
+        final before = _needingGuide[sourceId]?.$2;
+        // Guides arriving channel by channel change the key every half
+        // second: redraw only when the answer did.
+        final same =
+            before != null &&
+            listEquals(
+              [for (final c in before) ZaplineDatabase.channelKey(c)],
+              [for (final c in list) ZaplineDatabase.channelKey(c)],
+            );
+        _needingGuide[sourceId] = (key, same ? before : list);
+        if (!same) notifyListeners();
+      },
+      onError: (Object e) {
+        _needingGuideRuns.remove(sourceId);
+        debugPrint('Channels without a guide not worked out: $e');
+      },
+    );
+    return job;
+  }
+
+  (int, int, int) get _needingGuideKey =>
+      (version, guideVersion.value, settings.noGuideChannels.length);
 
   final _needingGuide = <String, ((int, int, int), List<Channel>)>{};
+  final _needingGuideRuns =
+      <String, ((int, int, int), Future<List<Channel>>)>{};
 
-  List<Channel> _channelsNeedingGuide(String sourceId) {
-    final o = _mergeOptions;
-    return _needingGuideOf(
-      db,
-      sourceId,
-      _visibility,
-      o,
-      settings.noGuideChannels,
-      o.acrossSources ? db.guideLinks() : null,
-    );
-  }
+  /// Few enough channels to go through here at once, cheaper than
+  /// another isolate (as in [channelsReady]); always here in tests.
+  bool get _small => background == null || channelCount < 2000;
 
   /// Channels of [sourceId] worth a guide: shown, with no guide in any of
   /// their versions and not marked as having none. Static and plain, so
@@ -1247,11 +1307,43 @@ class AppState extends ChangeNotifier {
     return list;
   }
 
+  /// What [c] airs now and next. Kept per channel until the programme
+  /// ends or the guide changes: channel rows ask on every build, and every
+  /// change of the app's state rebuilds them.
   (Programme?, Programme?) nowNext(Channel c) {
-    final result = db.nowNext(c, DateTime.now().toUtc());
+    final at = DateTime.now().toUtc();
+    final stamp = (version, guideVersion.value);
+    if (_nowNextAt != stamp || _nowNext.length > 4000) {
+      _nowNext.clear();
+      _nowNextAt = stamp;
+    }
+    final key = ZaplineDatabase.channelKey(c);
+    final hit = _nowNext[key];
+    final (Programme?, Programme?) result;
+    if (hit != null && at.isBefore(hit.$1)) {
+      result = hit.$2;
+    } else {
+      result = db.nowNext(c, at);
+      final (now, next) = result;
+      // Good until what airs ends, or (between programmes, or with no
+      // guide) the next one starts; checked again within the hour anyway,
+      // as only programmes in the next hours are looked at.
+      var until = now?.stop ?? next?.start ?? at.add(_nowNextNoGuide);
+      final latest = at.add(const Duration(hours: 1));
+      if (until.isAfter(latest)) until = latest;
+      _nowNext[key] = (until, result);
+    }
+    // Asked each time, as before: it's how what's on screen goes first.
     if (result.$1 == null) _wantGuide(c);
     return result;
   }
+
+  /// How long "nothing on" is believed for a channel without a guide; a
+  /// guide arriving bumps [guideVersion], which drops it sooner.
+  static const _nowNextNoGuide = Duration(minutes: 5);
+
+  final _nowNext = <String, (DateTime, (Programme?, Programme?))>{};
+  (int, int)? _nowNextAt;
 
   // ----------------------------------------- guides fetched per channel
 
@@ -1358,12 +1450,56 @@ class AppState extends ChangeNotifier {
   }
 
   final _likelyEpg = <String, (int, FreeEpg?)>{};
+  final _likelyEpgRuns = <String, (int, Future<FreeEpg?>)>{};
 
   /// The country a source's channels are mostly from, judged by prefixes
-  /// such as "IT:", "IT |", "ITA" or a group called "Italia".
+  /// such as "IT:", "IT |", "ITA" or a group called "Italia". A large
+  /// playlist's channels are read off screen: `null` until then (the last
+  /// answer once there is one), and listeners are told.
   FreeEpg? likelyFreeEpg(String sourceId) {
     final cached = _likelyEpg[sourceId];
     if (cached != null && cached.$1 == version) return cached.$2;
+    if (_small) {
+      final best = _freeEpg(_likelyCountryOf(db, sourceId));
+      _likelyEpg[sourceId] = (version, best);
+      return best;
+    }
+    unawaited(likelyFreeEpgReady(sourceId));
+    return cached?.$2;
+  }
+
+  /// [likelyFreeEpg] once it's worked out.
+  Future<FreeEpg?> likelyFreeEpgReady(String sourceId) {
+    final at = version;
+    final cached = _likelyEpg[sourceId];
+    if (cached != null && cached.$1 == at) return Future.value(cached.$2);
+    if (_small) return Future.value(likelyFreeEpg(sourceId));
+    final running = _likelyEpgRuns[sourceId];
+    if (running != null && running.$1 == at) return running.$2;
+    final job = _offScreen(_likelyCountryJob(sourceId)).then(_freeEpg);
+    _likelyEpgRuns[sourceId] = (at, job);
+    job.then(
+      (best) {
+        if (_likelyEpgRuns[sourceId]?.$1 == at) _likelyEpgRuns.remove(sourceId);
+        final before = _likelyEpg[sourceId];
+        _likelyEpg[sourceId] = (at, best);
+        if (before == null || before.$2 != best) notifyListeners();
+      },
+      onError: (Object e) {
+        _likelyEpgRuns.remove(sourceId);
+        debugPrint('Country of the channels not worked out: $e');
+      },
+    );
+    return job;
+  }
+
+  static FreeEpg? _freeEpg(String? code) => code == null
+      ? null
+      : FreeEpg.countries.where((e) => e.code == code).firstOrNull;
+
+  /// The country code of most of [sourceId]'s channels. Static, so it
+  /// also runs on another isolate.
+  static String? _likelyCountryOf(ZaplineDatabase db, String sourceId) {
     final votes = <String, int>{};
     final all = db.channels(
       sourceId: sourceId,
@@ -1373,19 +1509,13 @@ class AppState extends ChangeNotifier {
       final code = _countryOf(c.groupTitle) ?? _countryOf(c.name);
       if (code != null) votes[code] = (votes[code] ?? 0) + 1;
     }
-    FreeEpg? best;
-    if (votes.isNotEmpty) {
-      final top = votes.entries.reduce((a, b) => a.value >= b.value ? a : b);
-      // A country counts once a fifth of the channels carry its tag.
-      if (top.value * 5 >= all.length) {
-        best = FreeEpg.countries.where((e) => e.code == top.key).firstOrNull;
-      }
-    }
-    _likelyEpg[sourceId] = (version, best);
-    return best;
+    if (votes.isEmpty) return null;
+    final top = votes.entries.reduce((a, b) => a.value >= b.value ? a : b);
+    // A country counts once a fifth of the channels carry its tag.
+    return top.value * 5 >= all.length ? top.key : null;
   }
 
-  static final _leadingTag = RegExp(r'^\W*([A-Za-z]{2,3})(?!\w)');
+  static final _leadingTag = RegExp(r'^\W*([A-Za-z]{2,3})(?!\w)');
   static const _tagAliases = {
     'uk': 'gb',
     'ita': 'it',
@@ -1771,9 +1901,8 @@ class AppState extends ChangeNotifier {
   Future<List<Movie>> searchMovies(String q) => q.trim().length < 2
       ? Future.value(const [])
       : _offScreen(_movieSearch(q));
-  Future<List<Show>> searchShows(String q) => q.trim().length < 2
-      ? Future.value(const [])
-      : _offScreen(_showSearch(q));
+  Future<List<Show>> searchShows(String q) =>
+      q.trim().length < 2 ? Future.value(const []) : _offScreen(_showSearch(q));
 
   SourceRecord? _source(String id) =>
       sources.where((s) => s.id == id).firstOrNull;

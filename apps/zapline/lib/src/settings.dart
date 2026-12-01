@@ -26,8 +26,11 @@ class AppSettings {
   /// unmodifiable, so a caller can't change what the next one reads.
   final _decoded = <String, Object>{};
 
-  T _json<T extends Object>(String key, T Function(Object? json) decode,
-      T empty) {
+  T _json<T extends Object>(
+    String key,
+    T Function(Object? json) decode,
+    T empty,
+  ) {
     final hit = _decoded[key];
     if (hit is T) return hit;
     final raw = _get(key);
@@ -155,9 +158,8 @@ class AppSettings {
 
   Map<String, String> _map(String key) => _json(
     key,
-    (json) => Map.unmodifiable(
-      (json as Map).map((k, v) => MapEntry('$k', '$v')),
-    ),
+    (json) =>
+        Map.unmodifiable((json as Map).map((k, v) => MapEntry('$k', '$v'))),
     const <String, String>{},
   );
 

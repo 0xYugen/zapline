@@ -38,20 +38,48 @@ const _sure = 0.9;
 class _GuideMappingScreenState extends State<GuideMappingScreen> {
   AppState get _state => widget.state;
 
-  late List<Channel> _queue = _load();
-  late final int _total = _queue.length;
+  List<Channel> _queue = const [];
+  int _total = 0;
   int _done = 0;
   bool _searching = false;
   final _query = TextEditingController();
 
-  List<Channel> _load() => widget.only != null
-      ? [widget.only!]
-      : _state.channelsNeedingGuide(widget.sourceId);
+  /// A large playlist's channels without a guide are worked out off
+  /// screen: a spinner until they are.
+  bool _loading = false;
 
   @override
   void initState() {
     super.initState();
     _query.addListener(() => setState(() {}));
+    final ready = widget.only != null
+        ? [widget.only!]
+        : _state.channelsNeedingGuide(widget.sourceId);
+    if (ready != null) {
+      _start(ready);
+      return;
+    }
+    _loading = true;
+    _state
+        .channelsNeedingGuideReady(widget.sourceId)
+        .then(
+          (list) {
+            if (!mounted) return;
+            setState(() {
+              _loading = false;
+              _start(list);
+            });
+          },
+          onError: (Object _) {
+            if (mounted) setState(() => _loading = false);
+          },
+        );
+  }
+
+  /// A copy: the list is the app's, and channels are taken off this one.
+  void _start(List<Channel> channels) {
+    _queue = [...channels];
+    _total = _queue.length;
     _findSure();
   }
 
@@ -129,7 +157,9 @@ class _GuideMappingScreenState extends State<GuideMappingScreen> {
       for (final e in _allSure)
         if (waiting.contains(e.$1)) e,
     ];
-    final body = c == null
+    final body = _loading
+        ? const Center(child: CircularProgressIndicator())
+        : c == null
         ? _finished(l)
         : ListView(
             padding: phone

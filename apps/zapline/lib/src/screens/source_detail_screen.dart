@@ -63,10 +63,9 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
 
   Future<void> _addFreeEpg(SourceRecord s) async {
     final l = context.l10n;
-    final epg =
-        _state.likelyFreeEpg(s.id) ??
-        suggestedFreeEpg() ??
-        await pickFreeEpg(context);
+    final likely = await _state.likelyFreeEpgReady(s.id) ?? suggestedFreeEpg();
+    if (!mounted) return;
+    final epg = likely ?? await pickFreeEpg(context);
     if (epg == null || !mounted) return;
     _snack(l.loadingFreeEpg(epg.name));
     try {
@@ -115,7 +114,10 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
       final otherGuides = s.extraGuideUrls
           .where((u) => FreeEpg.ofUrl(u) == null)
           .length;
-      final missing = _state.channelsNeedingGuide(s.id).length;
+      // Worked out off screen for a large playlist; meanwhile the
+      // suggestion counts the channels the automatic matching missed.
+      final needing = _state.channelsNeedingGuide(s.id);
+      final missing = needing?.length ?? 0;
 
       return AdaptivePage(
         title: s.name,
@@ -131,7 +133,9 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: _Suggestion(
-                text: l.channelsWithoutGuide(missing),
+                text: l.channelsWithoutGuide(
+                  needing?.length ?? cov.channels - cov.matched,
+                ),
                 actions: [
                   if (!_state.hasFreeEpg(s))
                     (
