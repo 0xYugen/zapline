@@ -72,10 +72,14 @@ class AppSettings {
   set muted(bool v) => _put('muted', '$v');
 
   /// Android: play with Zapline's own player (Media3Engine) instead of the
-  /// system one through video_player. On by default on TVs (Fire TV first):
-  /// instant zaps, dead channels and undecodable formats told at once, a
-  /// buffer sized for a stick. Phones keep the system player for now.
-  bool get ownPlayer => _bool('ownPlayer', FormFactor.isTv);
+  /// system one through video_player. On by default on every Android
+  /// device: one player reused from channel to channel (the system one is
+  /// built again at each zap), dead channels and undecodable formats told
+  /// at once, a buffer sized for a stick. Settings can turn it off.
+  bool get ownPlayer => _bool(
+    'ownPlayer',
+    FormFactor.isTv || defaultTargetPlatform == TargetPlatform.android,
+  );
   set ownPlayer(bool v) => _put('ownPlayer', '$v');
 
   /// Phones, with Zapline's player: leaving the app (or turning the

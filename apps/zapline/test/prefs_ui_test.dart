@@ -169,11 +169,15 @@ void main() {
     expect(state.settings.sequentialNumbers, isTrue);
     expect(state.channelNumber(first, 0), 1);
 
+    await tester.ensureVisible(find.text('24-hour clock'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('24-hour clock'));
     await tester.pumpAndSettle();
     expect(state.settings.clock24h, isFalse);
     expect(state.time(DateTime(2026, 1, 1, 15, 5)), '3:05 PM');
 
+    await tester.ensureVisible(find.text('Picture size'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Picture size'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Zoom'));

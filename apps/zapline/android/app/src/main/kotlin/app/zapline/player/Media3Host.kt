@@ -162,7 +162,9 @@ class Media3Session(
 
     private val http = DefaultHttpDataSource.Factory()
         .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(8_000)
+        // A server that answers at all does within a few seconds; one that
+        // doesn't is better left for the channel's next version.
+        .setConnectTimeoutMs(5_000)
         .setReadTimeoutMs(15_000)
 
     // IPTV streams are mostly raw MPEG-TS: start on the first picture that
@@ -209,11 +211,12 @@ class Media3Session(
         .setMediaSourceFactory(
             Routing(sources, hls).setLoadErrorHandlingPolicy(DeadChannelPolicy())
         )
-        // Start after 1 s, after a stall 2 s (Media3's defaults); keep
-        // 15-40 s ahead instead of 50: less memory on a Fire TV Stick.
+        // Start after 1 s (a quick zap); after a stall wait for 3.5 s, not
+        // Media3's 2 s, so a jittery live stream doesn't stall again at
+        // once. Keep 15-40 s ahead instead of 50: less memory on a stick.
         .setLoadControl(
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 40_000, 1_000, 2_000)
+                .setBufferDurationsMs(15_000, 40_000, 1_000, 3_500)
                 // At most 48 MB however high the bitrate: the default lets
                 // a 4K stream take over 100 MB of a 1 GB stick.
                 .setTargetBufferBytes(48 * 1024 * 1024)
@@ -317,7 +320,10 @@ class Media3Session(
         if (source != null) {
             player.setMediaSource(source)
         } else {
-            player.setMediaItem(itemFor(url), startMs)
+            // No position for a fresh start: a live stream then starts at
+            // live, not at the oldest segment of its window (an explicit 0).
+            if (startMs > 0) player.setMediaItem(itemFor(url), startMs)
+            else player.setMediaItem(itemFor(url))
         }
         // The previous channel's preloaded source, no longer played.
         before?.let { preloader.remove(it) }
@@ -510,6 +516,9 @@ class Media3View(context: Context, private val host: Media3Host, private val id:
     private val playerView = PlayerView(context).apply {
         useController = false
         setShutterBackgroundColor(Color.BLACK)
+        // Zapping: the last picture stays until the next channel's first,
+        // instead of a black screen in between.
+        setKeepContentOnPlayerReset(true)
     }
 
     init {
@@ -556,6 +565,20 @@ private class Routing(
  */
 @OptIn(UnstableApi::class)
 private class DeadChannelPolicy : DefaultLoadErrorHandlingPolicy() {
+    private fun unreachable(e: Throwable?): Boolean {
+        var c = e
+        var depth = 0
+        while (c != null && depth++ < 6) {
+            if (c is java.net.UnknownHostException ||
+                c is java.net.ConnectException ||
+                c is java.net.NoRouteToHostException ||
+                c is javax.net.ssl.SSLHandshakeException
+            ) return true
+            c = c.cause
+        }
+        return false
+    }
+
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val e = info.exception
         if (e is HttpDataSource.InvalidResponseCodeException) {
@@ -572,6 +595,9 @@ private class DeadChannelPolicy : DefaultLoadErrorHandlingPolicy() {
                 else -> super.getRetryDelayMsFor(info)
             }
         }
+        // No such host, nothing listening, a broken certificate: retrying
+        // only delays the channel's next version by several seconds.
+        if (unreachable(e)) return C.TIME_UNSET
         return super.getRetryDelayMsFor(info)
     }
 }

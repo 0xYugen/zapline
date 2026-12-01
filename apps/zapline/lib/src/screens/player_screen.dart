@@ -52,6 +52,11 @@ class PlayerScreen extends StatefulWidget {
 }
 
 class _PlayerScreenState extends State<PlayerScreen> {
+  static const _infoBarHeight = 200.0;
+
+  /// The info bar has slid out of sight and isn't drawn.
+  bool _infoBarGone = false;
+
   late final PlaybackEngine _engine = createDefaultEngine(
     ownPlayer: widget.state.settings.ownPlayer,
     background: widget.state.settings.backgroundAudio && !FormFactor.isTv,
@@ -684,7 +689,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// The channel [number] stands for: in the list being watched, or else
   /// among all channels. `null` when there is none.
-  (List<Channel>, int)? _channelNumbered(int number, {bool wait = false}) {
+  (List<Channel>, int)? _channelNumbered(int number, {List<Channel>? all}) {
     int find(List<Channel> list) {
       for (var i = 0; i < list.length; i++) {
         if (widget.state.channelNumber(list[i], i) == number) return i;
@@ -695,11 +700,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final here = find(_channels);
     if (here >= 0) return (_channels, here);
     // The preview while typing never waits for a large list to load.
-    final all = wait
-        ? widget.state.channels()
-        : widget.state.channelsReady(null) ?? const <Channel>[];
-    final there = find(all);
-    return there >= 0 ? (all, there) : null;
+    final list = all ?? widget.state.channelsReady(null) ?? const <Channel>[];
+    final there = find(list);
+    return there >= 0 ? (list, there) : null;
   }
 
   void _typeDigit(String d) {
@@ -708,12 +711,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _digitTimer = Timer(const Duration(milliseconds: 1500), _applyDigits);
   }
 
-  void _applyDigits() {
+  Future<void> _applyDigits() async {
     _digitTimer?.cancel();
     final n = int.tryParse(_digits);
     setState(() => _digits = '');
     if (n == null) return;
-    final found = _channelNumbered(n, wait: true);
+    // In this list at once; otherwise in every channel, loaded off screen.
+    final found =
+        _channelNumbered(n) ??
+        _channelNumbered(n, all: await widget.state.allChannels());
+    if (!mounted) return;
     if (found != null) return _goTo(found.$2, found.$1);
     // A lone 0 goes back to the last channel, as on most TV remotes.
     if (n == 0) _recall();
@@ -1094,6 +1101,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Showing again: drawn before it slides in.
+    if (_overlay) _infoBarGone = false;
     final c = _channel;
     final fullScreen = DesktopWindow.fullScreen.value;
     final mini = DesktopWindow.mini.value;
@@ -1230,11 +1239,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         duration: const Duration(milliseconds: 180),
                         left: 0,
                         right: 0,
-                        bottom: _overlay ? 0 : -160,
-                        // Rebuild when switching between mouse and keys.
-                        child: ListenableBuilder(
-                          listenable: InputMode.instance,
-                          builder: (context, _) => _infoBar(c),
+                        // All the way out: a strip left showing darkened
+                        // the picture and kept Flutter drawing over it.
+                        bottom: _overlay ? 0 : -_infoBarHeight,
+                        onEnd: () {
+                          if (!_overlay && mounted) {
+                            setState(() => _infoBarGone = true);
+                          }
+                        },
+                        // Gone once out of sight: nothing drawn over the
+                        // video while it plays.
+                        child: Visibility(
+                          visible: _overlay || !_infoBarGone,
+                          maintainState: true,
+                          // Rebuild when switching between mouse and keys.
+                          child: ListenableBuilder(
+                            listenable: InputMode.instance,
+                            builder: (context, _) => _infoBar(c),
+                          ),
                         ),
                       ),
                     if (_list && context.isPhone)
@@ -1920,7 +1942,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         : null;
     // Fades in from the picture instead of a hard-edged bar over it.
     return Container(
-      height: 200,
+      height: _infoBarHeight,
       padding: const EdgeInsets.fromLTRB(56, 56, 56, 30),
       decoration: BoxDecoration(
         gradient: LinearGradient(

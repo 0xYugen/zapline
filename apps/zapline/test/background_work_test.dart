@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:test/test.dart';
 import 'package:zapline/src/app_state.dart';
 import 'package:zapline/src/db_write.dart';
@@ -10,13 +11,24 @@ import 'helpers.dart';
 /// sync holds the database, settings read in loops, refreshes while a
 /// channel plays.
 void main() {
-  test("Zapline's player is the default on TVs only, until set", () {
+  test("Zapline's player is the default on Android, until set", () {
     final state = fakeState();
-    addTearDown(() => FormFactor.isTv = false);
+    addTearDown(() {
+      FormFactor.isTv = false;
+      debugDefaultTargetPlatformOverride = null;
+    });
+    // A phone, then a TV: both play with it.
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
     FormFactor.isTv = false;
-    expect(state.settings.ownPlayer, isFalse);
+    expect(state.settings.ownPlayer, isTrue);
     FormFactor.isTv = true;
     expect(state.settings.ownPlayer, isTrue);
+    // A desktop has no such player.
+    FormFactor.isTv = false;
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    expect(state.settings.ownPlayer, isFalse);
+    // Turned off, it stays off.
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
     state.settings.ownPlayer = false;
     expect(state.settings.ownPlayer, isFalse);
   });
