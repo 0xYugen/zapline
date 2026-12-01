@@ -17,6 +17,28 @@ import '../widgets/focus_card.dart';
 import 'player_screen.dart';
 import '../layout.dart';
 
+/// A programme as one row of the grid shows it: cut to the window and to
+/// the programmes around it.
+typedef _Slot = ({
+  Programme programme,
+  DateTime start,
+  DateTime stop,
+  String key,
+  bool focusable,
+});
+
+/// How the cell to focus is chosen at a time.
+enum _Pick {
+  /// The programme on at that time, else the nearest.
+  covering,
+
+  /// The first programme starting at that time or later (moving right).
+  from,
+
+  /// The last programme starting before that time (moving left).
+  before,
+}
+
 /// The TV guide on a screen of its own.
 class GuideScreen extends StatelessWidget {
   const GuideScreen({super.key, required this.state, required this.channels});
@@ -76,6 +98,11 @@ class GuideGridState extends State<GuideGrid> {
   static const _labelWidth = 240.0;
   static const _rowHeight = 58.0;
 
+  /// Programmes shorter than this (fillers, promos, a minute of news) are
+  /// drawn but can't take focus: a highlight a few pixels wide looks like
+  /// focus on nothing.
+  static const _minFocusable = Duration(minutes: 4);
+
   /// The programme in focus, large, above the grid.
   static const _headerHeight = 184.0;
 
@@ -93,6 +120,10 @@ class GuideGridState extends State<GuideGrid> {
   final _nodes = <String, FocusNode>{};
   final _usedNodes = <String>{};
 
+  /// Holds focus while the window moves, so the remote's keys keep coming
+  /// to the grid between the old cell going and the new one showing.
+  final _holder = FocusNode(debugLabel: 'guide grid', skipTraversal: true);
+
   /// The focused cell: only the details above the grid follow it, so moving
   /// around doesn't rebuild every row.
   final _selected = ValueNotifier<({Channel channel, Programme? programme})?>(
@@ -102,7 +133,7 @@ class GuideGridState extends State<GuideGrid> {
   final _scroll = ScrollController();
 
   /// After paging, the cell in this row covering this time takes focus.
-  (int, DateTime)? _pendingFocus;
+  (int, DateTime, _Pick)? _pendingFocus;
   int _focusedRow = 0;
 
   /// Digits typed to jump to a channel number.
@@ -131,6 +162,7 @@ class GuideGridState extends State<GuideGrid> {
     }
     _selected.dispose();
     _scroll.dispose();
+    _holder.dispose();
     super.dispose();
   }
 
@@ -168,7 +200,7 @@ class GuideGridState extends State<GuideGrid> {
       setState(() {
         _from = now;
         _rows.clear();
-        _pendingFocus = (row!, DateTime.now().toUtc());
+        _pendingFocus = (row!, DateTime.now().toUtc(), _Pick.covering);
       });
       return;
     }
@@ -223,16 +255,26 @@ class GuideGridState extends State<GuideGrid> {
     );
   }
 
-  void _page(int steps, {required int row, required DateTime focusAt}) {
+  void _page(
+    int steps, {
+    required int row,
+    required DateTime focusAt,
+    _Pick pick = _Pick.covering,
+  }) {
     var next = _from.add(_step * steps);
     if (next.isBefore(_earliestFrom)) {
       if (!_from.isAfter(_earliestFrom)) return;
       next = _earliestFrom;
     }
+    if (FocusManager.instance.primaryFocus?.context
+            ?.findAncestorStateOfType<GuideGridState>() ==
+        this) {
+      _holder.requestFocus();
+    }
     setState(() {
       _from = next;
       _rows.clear();
-      _pendingFocus = (row, focusAt);
+      _pendingFocus = (row, focusAt, pick);
     });
   }
 
@@ -249,6 +291,10 @@ class GuideGridState extends State<GuideGrid> {
     _nodes.removeWhere((k, n) {
       if (_usedNodes.contains(k)) return false;
       if (n.hasFocus) return false;
+      // Still on a card on screen (rows build lazily, between the grid's
+      // own builds): disposed, the card would take focus without knowing
+      // and never light up.
+      if (n.context?.mounted ?? false) return false;
       n.dispose();
       return true;
     });
@@ -306,7 +352,6 @@ class GuideGridState extends State<GuideGrid> {
     }
     final primary = FocusManager.instance.primaryFocus;
     if (primary == null) return KeyEventResult.ignored;
-    final sel = _selected.value;
     final k = e.logicalKey;
     if (_digitKeys[k] case final d? when e is KeyDownEvent) {
       _typeDigit(d);
@@ -340,36 +385,134 @@ class GuideGridState extends State<GuideGrid> {
       );
       return KeyEventResult.handled;
     }
+    final arrow =
+        k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.arrowDown;
+    // The window is moving: the next key acts once the new cell has focus
+    // (a held key then moves a cell a frame, never past where it lands).
+    if (arrow && _pendingFocus != null) return KeyEventResult.handled;
     if (k == LogicalKeyboardKey.arrowRight) {
-      if (primary.focusInDirection(TraversalDirection.right)) {
-        return KeyEventResult.handled;
-      }
-      _page(1, row: _focusedRow, focusAt: _to);
+      _moveRight();
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.arrowLeft) {
-      if (primary.focusInDirection(TraversalDirection.left)) {
+      _moveLeft();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowDown || k == LogicalKeyboardKey.arrowUp) {
+      final down = k == LogicalKeyboardKey.arrowDown;
+      // Past the first row, up leaves the grid as before.
+      if (!down && _focusedRow == 0) return KeyEventResult.ignored;
+      if (down && _focusedRow >= widget.channels.length - 1) {
         return KeyEventResult.handled;
       }
-      // Left past what's on now leaves the grid, unless the channel keeps
-      // an archive to go back into; at the archive's start it leaves too.
-      final exit = widget.onExitLeft;
-      final archived = (sel?.channel.catchup?.days ?? 0) > 0;
-      final atNow = !_from.isAfter(_floorToStep(DateTime.now().toUtc()));
-      final atStart = !_from.isAfter(_earliestFrom);
-      if (exit != null && ((atNow && !archived) || atStart)) {
-        exit();
-        return KeyEventResult.handled;
-      }
-      final at = sel?.programme?.start ?? _from;
-      _page(
-        -1,
-        row: _focusedRow,
-        focusAt: at.subtract(const Duration(minutes: 1)),
-      );
+      _moveRows(down ? 1 : -1);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  static const _day = Duration(days: 1);
+
+  /// Whether [row]'s channel has programmes between [from] and [to].
+  bool _hasGuide(int row, DateTime from, DateTime to) {
+    final c = widget.channels[row];
+    try {
+      return widget.state
+              .guideRows([c], from, to)[ZaplineDatabase.channelKey(c)]
+              ?.any((p) => p.stop.isAfter(from) && p.start.isBefore(to)) ??
+          false;
+    } catch (_) {
+      // A busy database: move as if there were.
+      return true;
+    }
+  }
+
+  /// The slot focus is on in its row, if it is on one.
+  _Slot? get _current {
+    final p = _selected.value?.programme;
+    if (p == null) return null;
+    for (final slot in _slots(_focusedRow)) {
+      if (slot.programme.start == p.start) return slot;
+    }
+    return null;
+  }
+
+  /// Steps to page, at least one, so that the hour after [t] (later) or
+  /// [t] itself (earlier) is in the window: what comes next is then wide
+  /// enough to take focus.
+  int _stepsToShow(DateTime t, {required bool later}) {
+    final stepMin = _step.inMinutes;
+    int up(int minutes) =>
+        minutes <= 0 ? 1 : (minutes + stepMin - 1) ~/ stepMin;
+    // Later, what comes next shows from the middle of the window.
+    if (later) return up(t.add(_span ~/ 2).difference(_to).inMinutes);
+    return -up(_from.difference(t).inMinutes);
+  }
+
+  /// Right: the next programme, the window following it when it starts
+  /// past the edge. Never the same programme twice.
+  void _moveRight() {
+    final cur = _current;
+    final row = _focusedRow;
+    // Past the programme's real end, not where the window cuts it.
+    final after = cur?.programme.stop ?? _to;
+    for (final slot in _slots(row)) {
+      if (slot.focusable && !slot.start.isBefore(after)) {
+        // Its start shows: there, the window stays.
+        return _focusCellAt(row, slot.start, pick: _Pick.from);
+      }
+    }
+    // At the end of the guide focus stays: paging into empty hours would
+    // only look stuck.
+    if (cur != null && !_hasGuide(row, after, after.add(_day))) return;
+    _page(
+      _stepsToShow(after, later: true),
+      row: row,
+      focusAt: after,
+      pick: _Pick.from,
+    );
+  }
+
+  /// Left: the previous programme, the window following it; past what's on
+  /// now (or the archive's start) it leaves the grid for the groups.
+  void _moveLeft() {
+    final cur = _current;
+    final row = _focusedRow;
+    final before = cur?.programme.start ?? _from;
+    _Slot? prev;
+    for (final slot in _slots(row)) {
+      if (slot.focusable && slot.start.isBefore(before)) prev = slot;
+    }
+    if (prev != null && !prev.start.isBefore(_from)) {
+      return _focusCellAt(row, prev.start, pick: _Pick.from);
+    }
+    // Left past what's on now leaves the grid, unless the channel keeps an
+    // archive to go back into; at the archive's start it leaves too.
+    final exit = widget.onExitLeft;
+    final archived = (_selected.value?.channel.catchup?.days ?? 0) > 0;
+    final atNowWindow = !_from.isAfter(_floorToStep(DateTime.now().toUtc()));
+    final atStart = !_from.isAfter(_earliestFrom);
+    // Nothing earlier to go to: no guide on this channel, or the guide
+    // starts here. Left then leaves the grid too.
+    final nothingBefore =
+        cur == null || !_hasGuide(row, before.subtract(_day), before);
+    if (exit != null &&
+        ((atNowWindow && !archived) || atStart || nothingBefore)) {
+      exit();
+      return;
+    }
+    if (atStart || nothingBefore) return;
+    // The programme before, shown from its start where the window allows.
+    final target = prev?.programme.start ?? before.subtract(_step);
+    _page(
+      _stepsToShow(target, later: false),
+      row: row,
+      focusAt: before,
+      pick: _Pick.before,
+    );
   }
 
   /// Plays the channel live, or replays [programme] from the archive when it
@@ -413,7 +556,7 @@ class GuideGridState extends State<GuideGrid> {
     if (pending != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _pendingFocus = null;
-        _focusCellAt(pending.$1, pending.$2);
+        _focusCellAt(pending.$1, pending.$2, pick: pending.$3);
         _pruneNodes();
       });
     } else {
@@ -430,7 +573,9 @@ class GuideGridState extends State<GuideGrid> {
           Positioned(
             top: -48,
             right: -56,
-            width: box.maxWidth * 0.62 + 56,
+            // Whole pixels: a fractional edge leaves a one-pixel seam the masks
+            // don't fade.
+            width: (box.maxWidth * 0.62 + 56).roundToDouble(),
             height: _headerHeight + 40,
             child: IgnorePointer(
               child: ValueListenableBuilder(
@@ -532,7 +677,7 @@ class GuideGridState extends State<GuideGrid> {
                             if (dx != 0) _pagePointer(dx > 0 ? 1 : -1);
                           },
                           child: Focus(
-                            canRequestFocus: false,
+                            focusNode: _holder,
                             skipTraversal: true,
                             onKeyEvent: _onKey,
                             child: ListView.builder(
@@ -605,14 +750,41 @@ class GuideGridState extends State<GuideGrid> {
     return null;
   }
 
+  /// Row [i]'s programmes as the grid shows them: in order, each starting
+  /// where the one before ends (guides overlap and repeat), cut to the
+  /// window.
+  List<_Slot> _slots(int i) {
+    final key = ZaplineDatabase.channelKey(widget.channels[i]);
+    final sorted = [..._row(i)]..sort((a, b) => a.start.compareTo(b.start));
+    final slots = <_Slot>[];
+    DateTime? end;
+    for (final p in sorted) {
+      var start = p.start.isBefore(_from) ? _from : p.start;
+      if (end != null && start.isBefore(end)) start = end;
+      final stop = p.stop.isAfter(_to) ? _to : p.stop;
+      if (!stop.isAfter(start)) continue;
+      end = stop;
+      slots.add((
+        programme: p,
+        start: start,
+        stop: stop,
+        key: '$key|${start.millisecondsSinceEpoch}',
+        focusable: stop.difference(start) >= _minFocusable,
+      ));
+    }
+    return slots;
+  }
+
   Widget _buildRow(int i, double pxPerMin) {
     final c = widget.channels[i];
     final key = ZaplineDatabase.channelKey(c);
-    final programmes = _row(i);
+    final slots = _slots(i);
     final cells = <Widget>[];
     final now = DateTime.now().toUtc();
 
-    if (programmes.isEmpty) {
+    // Nothing to focus in the window (no guide, or only fillers): one cell
+    // across it, under any fillers.
+    if (!slots.any((s) => s.focusable)) {
       cells.add(
         _cell(
           nodeKey: '$key|none',
@@ -626,16 +798,16 @@ class GuideGridState extends State<GuideGrid> {
         ),
       );
     }
-    for (final p in programmes) {
-      final s = p.start.isBefore(_from) ? _from : p.start;
-      final e = p.stop.isAfter(_to) ? _to : p.stop;
-      final left = s.difference(_from).inMinutes * pxPerMin;
-      final width = e.difference(s).inMinutes * pxPerMin;
+    for (final slot in slots) {
+      final p = slot.programme;
+      final left = slot.start.difference(_from).inMinutes * pxPerMin;
+      final width = slot.stop.difference(slot.start).inMinutes * pxPerMin;
       if (width < 4) continue;
       final past = p.stop.isBefore(now);
       cells.add(
         _cell(
-          nodeKey: '$key|${p.start.millisecondsSinceEpoch}',
+          nodeKey: slot.key,
+          focusable: slot.focusable,
           left: left,
           width: width,
           label: p.title,
@@ -710,6 +882,7 @@ class GuideGridState extends State<GuideGrid> {
 
   Widget _cell({
     required String nodeKey,
+    bool focusable = true,
     required double left,
     required double width,
     required String label,
@@ -732,9 +905,45 @@ class GuideGridState extends State<GuideGrid> {
       top: 0,
       bottom: 0,
       width: width - 4,
-      // What's on now stands out a little.
-      child: FocusCard(
-        focusNode: _node(nodeKey),
+      // What's on now stands out a little. Fillers too short to focus are
+      // only drawn.
+      child: ExcludeFocus(
+        excluding: !focusable,
+        child: _cellCard(
+          nodeKey: nodeKey,
+          focusable: focusable,
+          label: label,
+          time: time,
+          onAir: onAir,
+          dim: dim,
+          width: width,
+          icon: icon,
+          replayable: replayable,
+          onFocus: onFocus,
+          onPressed: onPressed,
+          onLongPress: onLongPress,
+        ),
+      ),
+    );
+  }
+
+  Widget _cellCard({
+    required String nodeKey,
+    required bool focusable,
+    required String label,
+    required String? time,
+    required double? onAir,
+    required bool dim,
+    required double width,
+    required IconData? icon,
+    required bool replayable,
+    required VoidCallback onFocus,
+    required VoidCallback onPressed,
+    VoidCallback? onLongPress,
+  }) {
+    return Builder(
+      builder: (context) => FocusCard(
+        focusNode: focusable ? _node(nodeKey) : null,
         radius: 10,
         selected: onAir != null,
         padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -803,28 +1012,38 @@ class GuideGridState extends State<GuideGrid> {
     _selected.value = (channel: c, programme: p);
   }
 
-  /// Focuses [row]'s cell covering [at]; a row scrolled away is brought
-  /// into view first, its cells exist only once it is built.
-  void _focusCellAt(int row, DateTime at, {bool retried = false}) {
+  /// Focuses [row]'s cell at [at] as [pick] says; a row scrolled away is
+  /// brought into view first, its cells exist only once it is built. When
+  /// nothing can take focus, the grid keeps it, so the remote still works.
+  void _focusCellAt(
+    int row,
+    DateTime at, {
+    _Pick pick = _Pick.covering,
+    bool retried = false,
+  }) {
     if (row >= widget.channels.length) return;
-    final c = widget.channels[row];
-    final key = ZaplineDatabase.channelKey(c);
-    final programmes = _row(row);
-    final p = programmes
-        .where((p) => !at.isBefore(p.start) && at.isBefore(p.stop))
-        .firstOrNull;
-    final nodeKey = p == null
-        ? (programmes.isEmpty
-              ? '$key|none'
-              : '$key|${(at.isBefore(_from) || !at.isBefore(_to) ? programmes.last : programmes.first).start.millisecondsSinceEpoch}')
-        : '$key|${p.start.millisecondsSinceEpoch}';
+    final key = ZaplineDatabase.channelKey(widget.channels[row]);
+    final slots = [
+      for (final s in _slots(row))
+        if (s.focusable) s,
+    ];
+    final slot = slots.isEmpty ? null : _pickSlot(slots, at, pick);
+    final nodeKey = slot?.key ?? '$key|none';
     final node = _nodes[nodeKey];
     // A node outlives its row: scrolled away, the row is gone.
     if (node != null && (node.context?.mounted ?? false)) {
+      // Where focus goes, known here and not only once the card says so:
+      // the next key moves on from it either way.
+      _select(row, widget.channels[row], slot?.programme);
       node.requestFocus();
       return;
     }
-    if (retried || !_scroll.hasClients) return;
+    if (retried || !_scroll.hasClients) {
+      if (!(_holder.hasFocus) && _holder.context != null) {
+        _holder.requestFocus();
+      }
+      return;
+    }
     final pos = _scroll.position;
     // A third of the way down, so the rows around it show too.
     pos.jumpTo(
@@ -834,8 +1053,33 @@ class GuideGridState extends State<GuideGrid> {
       ),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focusCellAt(row, at, retried: true);
+      if (mounted) _focusCellAt(row, at, pick: pick, retried: true);
     });
+  }
+
+  static _Slot _pickSlot(List<_Slot> slots, DateTime at, _Pick pick) {
+    switch (pick) {
+      case _Pick.from:
+        for (final s in slots) {
+          if (!s.start.isBefore(at)) return s;
+        }
+        return slots.last;
+      case _Pick.before:
+        _Slot? last;
+        for (final s in slots) {
+          if (s.start.isBefore(at)) last = s;
+        }
+        return last ?? slots.first;
+      case _Pick.covering:
+        for (final s in slots) {
+          if (!at.isBefore(s.start) && at.isBefore(s.stop)) return s;
+        }
+        // In a hole or on a filler: the nearest programme.
+        Duration gap(_Slot s) => at.isBefore(s.start)
+            ? s.start.difference(at)
+            : at.difference(s.stop);
+        return slots.reduce((a, b) => gap(b) < gap(a) ? b : a);
+    }
   }
 }
 
@@ -925,34 +1169,40 @@ class _HeroArt extends StatelessWidget {
             colors: [Color(0x00FFFFFF), Color(0x99FFFFFF), Color(0xFFFFFFFF)],
             stops: [0, 0.45, 1],
           ).createShader(r),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [a.toColor(), b.toColor()],
+          // Painted short of the left and bottom edges, where the masks are
+          // clear anyway: an edge between two pixels would otherwise leave
+          // a one-pixel seam of unmasked colour.
+          child: Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 2),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [a.toColor(), b.toColor()],
+                    ),
                   ),
                 ),
-              ),
-              const Align(
-                alignment: Alignment(0.45, -0.35),
-                child: FractionallySizedBox(
-                  widthFactor: 0.42,
-                  child: AspectRatio(
-                    aspectRatio: 1,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color(0x14FFFFFF),
+                const Align(
+                  alignment: Alignment(0.45, -0.35),
+                  child: FractionallySizedBox(
+                    widthFactor: 0.42,
+                    child: AspectRatio(
+                      aspectRatio: 1,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Color(0x14FFFFFF),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

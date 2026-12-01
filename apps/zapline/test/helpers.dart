@@ -7,6 +7,8 @@ import 'package:zapline_data/zapline_data.dart';
 /// fake channels and a guide instead of touching the network.
 /// Every channel whose number is in [unmatched] gets a name and no guide id
 /// that the automatic matcher cannot link.
+/// [programmes] gives a channel's programmes for each hour from two hours
+/// ago to six ahead, instead of one an hour.
 AppState fakeState({
   int count = 20,
   Set<int> unmatched = const {},
@@ -18,6 +20,7 @@ AppState fakeState({
   List<String?>? epgIds,
   List<String>? groups,
   DatabaseRunner? background,
+  List<Programme> Function(int channel, DateTime hour)? programmes,
 }) {
   final db = database ?? ZaplineDatabase.inMemory();
   // An established user: the one-time TV hint has been seen.
@@ -66,6 +69,12 @@ AppState fakeState({
               now.day,
               now.hour,
             ).add(Duration(hours: h));
+            if (programmes != null) {
+              for (final p in programmes(i, start)) {
+                yield XmltvProgramme(p);
+              }
+              continue;
+            }
             yield XmltvProgramme(
               Programme(
                 channelId: 'g$i',
