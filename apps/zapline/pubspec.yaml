@@ -72,3 +72,5 @@ flutter:
   assets:
     - assets/fonts/inter/OFL.txt
     - assets/fonts/figtree/OFL.txt
+    # FFmpeg's licence, for its audio decoders in the Android app.
+    - assets/licenses/LGPL-2.1.txt

@@ -205,7 +205,13 @@ class Media3Session(
     // and sources, as Media3 wants for a preloaded source to play.
     private val builder = DefaultPreloadManager.Builder(context, preloadControl)
         .setRenderersFactory(
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+                // FFmpeg's audio decoder (AC-3, E-AC-3, MPEG layer II)
+                // after the device's own: these play through the device's
+                // decoder, or untouched to the TV or amplifier, whenever
+                // it can; FFmpeg only stops a channel playing silent.
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         )
         .setMediaSourceFactory(
             Routing(sources, hls).setLoadErrorHandlingPolicy(DeadChannelPolicy())

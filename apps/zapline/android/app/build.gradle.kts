@@ -87,4 +87,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     // Sound in the background on phones, with a media notification.
     implementation("androidx.media3:media3-session:$media3")
+    // For Media3's FFmpeg audio decoder, whose classes are copied into
+    // src/main/java (Google doesn't publish the module) and whose native
+    // library is built by tools/ffmpeg-android/build.sh into jniLibs.
+    implementation("androidx.media3:media3-decoder:$media3")
+    // Annotations those classes use, needed only to compile them.
+    compileOnly("org.checkerframework:checker-qual:3.43.0")
 }

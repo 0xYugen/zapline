@@ -43,6 +43,22 @@ Future<void> main() async {
     final text = await rootBundle.loadString('assets/fonts/inter/OFL.txt');
     yield LicenseEntryWithLineBreaks(['Inter'], text);
   });
+  // The Android app carries FFmpeg's AC-3, E-AC-3 and MPEG audio decoders
+  // (docs/THIRD_PARTY.md); the LGPL asks for its text and source offer.
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    LicenseRegistry.addLicense(() async* {
+      final text = await rootBundle.loadString('assets/licenses/LGPL-2.1.txt');
+      yield LicenseEntryWithLineBreaks(
+        ['FFmpeg'],
+        'Zapline for Android includes FFmpeg 6.0.1 (https://ffmpeg.org), '
+        'built as LGPL 2.1 or later with only its AC-3, E-AC-3 and MPEG '
+        'audio decoders, linked into libffmpegJNI.so. Its source is at '
+        'https://ffmpeg.org/releases/ffmpeg-6.0.1.tar.xz and the build '
+        'script at tools/ffmpeg-android/build.sh in Zapline\'s source.\n\n'
+        '$text',
+      );
+    });
+  }
   await FormFactor.detectTv();
   // Draw behind the system bars; screens keep content inside safe areas.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
