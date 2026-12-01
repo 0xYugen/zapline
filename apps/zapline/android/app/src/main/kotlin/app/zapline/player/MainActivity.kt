@@ -1,18 +1,27 @@
 package app.zapline.player
 
 import android.app.PictureInPictureParams
+import android.app.PendingIntent
 import android.app.UiModeManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.util.Rational
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterShellArgs
@@ -39,6 +48,16 @@ class MainActivity : FlutterActivity() {
         val args = super.getFlutterShellArgs()
         if (isTv()) args.add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
         return args
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(
+            this,
+            installStatus,
+            IntentFilter(INSTALL_STATUS),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -114,8 +133,14 @@ class MainActivity : FlutterActivity() {
                         Settings.Global.getString(contentResolver, "device_name")
                             ?: "${Build.MANUFACTURER} ${Build.MODEL}"
                     )
-                    "installApk" -> result.success(
-                        installApk(java.io.File(call.argument<String>("path")!!))
+                    "installApk" -> installApk(
+                        java.io.File(call.argument<String>("path")!!),
+                        result,
+                    )
+                    "canInstall" -> result.success(canInstall())
+                    "isMetered" -> result.success(
+                        (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager)
+                            .isActiveNetworkMetered
                     )
                     else -> result.notImplemented()
                 }
@@ -134,13 +159,17 @@ class MainActivity : FlutterActivity() {
             Build.MODEL.startsWith("AFT")
     }
 
-    // An update downloaded by the app goes to Android's installer, which
-    // asks to confirm. The first time, Android wants Zapline allowed to
-    // install apps: its settings page opens and "permission" comes back.
-    private fun installApk(apk: java.io.File): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !packageManager.canRequestPackageInstalls()
-        ) {
+    private fun canInstall(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            packageManager.canRequestPackageInstalls()
+
+    // An update downloaded by the app goes to Android's package installer.
+    // The first time, Android wants Zapline allowed to install apps: its
+    // settings page opens and "permission" comes back. Android 12 and later
+    // install without asking when Zapline itself installed the running
+    // version ("silent"); otherwise Android asks to confirm ("confirm").
+    private fun installApk(apk: java.io.File, result: MethodChannel.Result) {
+        if (!canInstall()) {
             try {
                 startActivity(
                     Intent(
@@ -148,11 +177,77 @@ class MainActivity : FlutterActivity() {
                         Uri.parse("package:$packageName"),
                     )
                 )
-                return "permission"
+                result.success("permission")
+                return
             } catch (_: ActivityNotFoundException) {
                 // Some TV systems have no such page: the installer explains.
             }
         }
+        pendingApk = apk
+        val silent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && installedBySelf()
+        // Copying the package into the session takes a moment: not on the
+        // UI thread.
+        Thread {
+            val answer = try {
+                commitSession(apk)
+                if (silent) "silent" else "confirm"
+            } catch (_: Exception) {
+                // Some systems refuse installer sessions: the plain installer.
+                runOnUiThread { viewApk(apk) }
+                "confirm"
+            }
+            runOnUiThread { result.success(answer) }
+        }.start()
+    }
+
+    private fun installedBySelf(): Boolean = try {
+        val source = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            packageManager.getInstallSourceInfo(packageName).installingPackageName
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getInstallerPackageName(packageName)
+        }
+        source == packageName
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun commitSession(apk: java.io.File) {
+        val installer = packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(
+            PackageInstaller.SessionParams.MODE_FULL_INSTALL
+        ).apply {
+            setAppPackageName(packageName)
+            setSize(apk.length())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val id = installer.createSession(params)
+        try {
+            installer.openSession(id).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("zapline.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
+                }
+                val status = Intent(INSTALL_STATUS).setPackage(packageName)
+                var flags = PendingIntent.FLAG_UPDATE_CURRENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    flags = flags or PendingIntent.FLAG_MUTABLE
+                }
+                session.commit(
+                    PendingIntent.getBroadcast(this, id, status, flags).intentSender
+                )
+            }
+        } catch (e: Exception) {
+            installer.abandonSession(id)
+            throw e
+        }
+    }
+
+    private fun viewApk(apk: java.io.File) {
         val uri = FileProvider.getUriForFile(this, "$packageName.updates", apk)
         startActivity(
             Intent(Intent.ACTION_VIEW)
@@ -161,7 +256,39 @@ class MainActivity : FlutterActivity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
                 )
         )
-        return "started"
+    }
+
+    private var pendingApk: java.io.File? = null
+
+    // How an installer session ended. Android asks to confirm through an
+    // activity it hands back; a failure falls back to the plain installer,
+    // which says what is wrong. Once the update installs, Zapline is closed.
+    private val installStatus = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val status = intent.getIntExtra(
+                PackageInstaller.EXTRA_STATUS,
+                PackageInstaller.STATUS_FAILURE,
+            )
+            try {
+                when (status) {
+                    PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                        val confirm = IntentCompat.getParcelableExtra(
+                            intent, Intent.EXTRA_INTENT, Intent::class.java
+                        )
+                        if (confirm != null) {
+                            startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } else {
+                            pendingApk?.let(::viewApk)
+                        }
+                    }
+                    PackageInstaller.STATUS_SUCCESS,
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> {}
+                    else -> pendingApk?.let(::viewApk)
+                }
+            } catch (_: Exception) {
+                // Nothing more to try: the Settings row offers it again.
+            }
+        }
     }
 
     // The display mode that shows [rate] frames per second evenly: the
@@ -249,7 +376,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         media3?.releaseAll()
+        unregisterReceiver(installStatus)
         multicastLock?.release()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val INSTALL_STATUS = "app.zapline.player.INSTALL_STATUS"
     }
 }

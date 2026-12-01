@@ -7,80 +7,78 @@ import '../theme.dart';
 import '../updates.dart';
 import 'settings_widgets.dart';
 
-/// "New version": on Android it downloads the package and opens the
-/// installer, elsewhere it opens the release page.
-class UpdateTile extends StatefulWidget {
+/// Installs the update where Zapline installs updates itself, opens the
+/// release page elsewhere, and says what happened.
+Future<void> startUpdate(BuildContext context, AppState state) async {
+  final update = state.update;
+  if (update == null) return;
+  if (!state.installsUpdates) {
+    await launchUrl(update.page, mode: LaunchMode.externalApplication);
+    return;
+  }
+  final l = context.l10n;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void snack(String text) => messenger
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+  try {
+    switch (await state.installUpdate()) {
+      case UpdateInstall.permission:
+        snack(l.updateAllowInstall);
+      case UpdateInstall.silent:
+        snack(l.updateInstalling);
+      case UpdateInstall.confirm:
+        break;
+    }
+  } catch (e) {
+    snack(l.updateFailed('$e'));
+  }
+}
+
+/// "New version" in Settings: shows the download while it runs.
+class UpdateTile extends StatelessWidget {
   const UpdateTile({super.key, required this.state, required this.update});
 
   final AppState state;
   final AppUpdate update;
 
   @override
-  State<UpdateTile> createState() => _UpdateTileState();
-}
-
-class _UpdateTileState extends State<UpdateTile> {
-  /// Share downloaded while a download runs.
-  double? _done;
-
-  bool get _inApp =>
-      Updater.installsInApp &&
-      widget.update.apk != null &&
-      widget.state.updater != null;
-
-  void _snack(String text) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text)));
-
-  Future<void> _go() async {
-    if (_done != null) return;
-    if (!_inApp) {
-      await launchUrl(widget.update.page, mode: LaunchMode.externalApplication);
-      return;
-    }
-    final l = context.l10n;
-    final updater = widget.state.updater!;
-    setState(() => _done = 0);
-    try {
-      final apk = await updater.download(
-        widget.update,
-        onProgress: (d) {
-          if (mounted) setState(() => _done = d);
-        },
-      );
-      if (!await updater.install(apk) && mounted) _snack(l.updateAllowInstall);
-    } catch (e) {
-      if (mounted) _snack(l.updateFailed('$e'));
-    } finally {
-      if (mounted) setState(() => _done = null);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final done = _done;
-    return SettingsTile(
-      leading: done == null
-          ? const Icon(Icons.system_update_rounded, color: ZaplineColors.accent)
-          : SizedBox.square(
-              dimension: 24,
-              child: CircularProgressIndicator(
-                value: done == 0 ? null : done,
-                strokeWidth: 3,
+    return ValueListenableBuilder<double?>(
+      valueListenable: state.updateProgress,
+      builder: (context, done, _) => SettingsTile(
+        leading: done == null
+            ? const Icon(
+                Icons.system_update_rounded,
                 color: ZaplineColors.accent,
+              )
+            : SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(
+                  value: done == 0 ? null : done,
+                  strokeWidth: 3,
+                  color: ZaplineColors.accent,
+                ),
               ),
-            ),
-      title: l.updateAvailable(widget.update.version),
-      subtitle: done != null
-          ? l.updateDownloading((done * 100).round())
-          : _inApp
-          ? l.updateHint
-          : l.updateHintDesktop,
-      value: done == null ? l.updateNow : null,
-      accent: true,
-      chevron: false,
-      onTap: _go,
+        title: l.updateAvailable(update.version),
+        subtitle: done != null
+            ? l.updateDownloading((done * 100).round())
+            : !state.installsUpdates
+            ? l.updateHintDesktop
+            : state.updateFile != null
+            ? l.updateHintReady
+            : l.updateHint,
+        value: done != null
+            ? null
+            : state.installsUpdates
+            ? l.updateInstall
+            : l.updateNow,
+        accent: true,
+        chevron: false,
+        // A tap while downloading installs as soon as the package is in.
+        onTap: () => startUpdate(context, state),
+      ),
     );
   }
 }

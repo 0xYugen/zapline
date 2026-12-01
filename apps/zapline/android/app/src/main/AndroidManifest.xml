@@ -8,6 +8,8 @@
     <!-- Hearing phones that look for this device ("Send to TV"). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <!-- Updates download by themselves only off mobile data. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <!-- Installing an update downloaded from the project's releases (the
          store builds leave updates to the store). -->

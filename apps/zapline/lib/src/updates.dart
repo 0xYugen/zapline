@@ -107,6 +107,19 @@ class AppUpdate {
   }
 }
 
+/// What handing a package to Android's installer did.
+enum UpdateInstall {
+  /// Android first wants Zapline allowed to install apps: its settings
+  /// page was opened.
+  permission,
+
+  /// Android's installer asks to confirm.
+  confirm,
+
+  /// Installing without asking: Zapline closes in a moment.
+  silent,
+}
+
 /// Asks GitHub for the latest release and installs it on Android.
 class Updater {
   Updater({http.Client? httpClient}) : _http = httpClient ?? http.Client();
@@ -201,22 +214,31 @@ class Updater {
   }
 
   /// Downloads the update's package into the app's cache, reporting the
-  /// share done (0 to 1).
+  /// share done (0 to 1). A package already downloaded whole for the same
+  /// release is used again; packages of other releases are deleted.
   Future<File> download(
     AppUpdate update, {
     void Function(double done)? onProgress,
   }) async {
     final url = update.apk;
     if (url == null) throw StateError('No package for this device');
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/zapline-update-${update.build}.apk');
+    _deleteOthers(dir, keep: file.path);
+    if (await file.exists() &&
+        (update.apkSize == null || await file.length() == update.apkSize)) {
+      onProgress?.call(1);
+      return file;
+    }
     final res = await _http
         .send(http.Request('GET', url))
         .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
     final total = update.apkSize ?? res.contentLength ?? 0;
-    final file = File(
-      '${(await getTemporaryDirectory()).path}/zapline-update.apk',
-    );
-    final sink = file.openWrite();
+    // Written aside and renamed once whole, so a cut download is never
+    // taken for a finished one.
+    final part = File('${file.path}.part');
+    final sink = part.openWrite();
     var got = 0;
     try {
       await for (final chunk in res.stream.timeout(
@@ -230,20 +252,50 @@ class Updater {
       await sink.close();
     }
     if (total > 0 && got != total) {
+      await part.delete();
       throw const HttpException('Download incomplete');
     }
-    return file;
+    return part.rename(file.path);
   }
 
-  /// Hands the package to Android's installer, which asks to confirm and
-  /// only accepts it if it is signed with Zapline's own key. Returns false
-  /// when Android first wants Zapline allowed to install apps (its settings
-  /// page is opened for that).
-  Future<bool> install(File apk) async {
-    final r = await const MethodChannel('zapline/device')
-        .invokeMethod<String>('installApk', {'path': apk.path});
-    return r != 'permission';
+  /// Removes packages left from earlier releases (an installed update's
+  /// own package included).
+  static void _deleteOthers(Directory dir, {String? keep}) {
+    try {
+      for (final f in dir.listSync()) {
+        final name = f.uri.pathSegments.last;
+        if (f is File && name.startsWith('zapline-update') && f.path != keep) {
+          f.deleteSync();
+        }
+      }
+    } on FileSystemException {
+      // Nothing to tidy, or not now.
+    }
   }
+
+  /// Deletes every downloaded package: once Zapline is up to date.
+  Future<void> clean() async => _deleteOthers(await getTemporaryDirectory());
+
+  static const _device = MethodChannel('zapline/device');
+
+  /// Hands the package to Android's installer. Android asks to confirm,
+  /// except for updates of an app it installed itself (Android 12 and
+  /// later), and only accepts a package signed with Zapline's own key.
+  Future<UpdateInstall> install(File apk) async {
+    final r = await _device.invokeMethod<String>('installApk', {
+      'path': apk.path,
+    });
+    return UpdateInstall.values.asNameMap()[r] ?? UpdateInstall.confirm;
+  }
+
+  /// Whether Android lets Zapline install apps.
+  Future<bool> canInstall() async =>
+      await _device.invokeMethod<bool>('canInstall') ?? true;
+
+  /// Whether the connection is one the user may pay for by the megabyte
+  /// (mobile data, a hotspot): packages then download only when asked.
+  Future<bool> metered() async =>
+      await _device.invokeMethod<bool>('isMetered') ?? true;
 
   /// Whether this platform installs from inside the app.
   static bool get installsInApp =>

@@ -26,6 +26,7 @@ import 'src/screens/player_screen.dart';
 import 'src/screens/settings_screen.dart';
 import 'src/theme.dart';
 import 'src/updates.dart';
+import 'src/widgets/update_tile.dart';
 import 'src/widgets/channel_logo.dart';
 import 'src/widgets/focus_card.dart';
 
@@ -150,22 +151,35 @@ class _ZaplineAppState extends State<ZaplineApp>
     widget.state.checkForUpdate().then((_) {}, onError: (Object _) {}),
   );
 
-  /// Says once per release that a new version is out, with a shortcut to
-  /// the settings row that installs it.
+  /// Says once per release that a new version is out: once its package is
+  /// downloaded where Zapline installs updates itself, so one press
+  /// installs it. TVs ask in a dialog, which the remote reaches at once.
   void _announceUpdate() {
     final state = widget.state, update = state.update;
     final context = _navigator.currentContext;
-    if (update == null || context == null) return;
+    if (update == null || context == null || !state.updateReady) return;
     if (state.settings.updateAnnounced >= update.build) return;
     state.settings.updateAnnounced = update.build;
     final l = AppLocalizations.of(context);
+    if (!state.installsUpdates) {
+      _notify(
+        message: l.updateAnnounce,
+        action: l.updateNow,
+        duration: const Duration(seconds: 10),
+        onAction: () => _navigator.currentState?.push(
+          MaterialPageRoute<void>(builder: (_) => SettingsScreen(state: state)),
+        ),
+      );
+      return;
+    }
     _notify(
-      message: l.updateAnnounce,
-      action: l.updateNow,
-      duration: const Duration(seconds: 10),
-      onAction: () => _navigator.currentState?.push(
-        MaterialPageRoute<void>(builder: (_) => SettingsScreen(state: state)),
-      ),
+      message: l.updateReadyAnnounce(update.version),
+      action: l.updateInstall,
+      duration: const Duration(seconds: 20),
+      onAction: () {
+        final context = _navigator.currentContext;
+        if (context != null) startUpdate(context, state);
+      },
     );
   }
 
@@ -269,6 +283,21 @@ class _ZaplineAppState extends State<ZaplineApp>
       open = false;
       timer.cancel();
     });
+  }
+
+  /// Back from allowing Zapline to install apps: the update goes on.
+  Future<void> _resumeUpdate() async {
+    try {
+      final r = await widget.state.resumeUpdateInstall();
+      if (r != UpdateInstall.silent) return;
+      final context = _navigator.currentContext;
+      if (context == null || !context.mounted) return;
+      _messenger.currentState?.showSnackBar(
+        SnackBar(content: Text(AppLocalizations.of(context).updateInstalling)),
+      );
+    } catch (_) {
+      // The tile in Settings still offers it.
+    }
   }
 
   @override
@@ -437,6 +466,7 @@ class _ZaplineAppState extends State<ZaplineApp>
       keepScreenAwake(widget.state.settings.keepScreenOn);
       _checkForUpdate();
       widget.state.maybeRefresh();
+      _resumeUpdate();
     }
   }
 

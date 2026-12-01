@@ -1821,12 +1821,27 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateAllowInstall =>
-      'Allow Zapline to install apps, then come back and tap Update';
+      'Allow Zapline to install apps: the update goes on when you come back';
 
   @override
   String updateFailed(String error) {
     return 'Update failed: $error';
   }
+
+  @override
+  String get updateHintReady => 'Downloaded: tap to install it';
+
+  @override
+  String get updateInstall => 'Install';
+
+  @override
+  String updateReadyAnnounce(String version) {
+    return 'Zapline $version is ready to install';
+  }
+
+  @override
+  String get updateInstalling =>
+      'Installing: Zapline closes, then open it again';
 
   @override
   String get updateAnnounce => 'A new version of Zapline is out';

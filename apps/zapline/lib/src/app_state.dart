@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
@@ -1550,6 +1551,7 @@ class AppState extends ChangeNotifier {
         settings.updateCheckedAt,
       );
       if (DateTime.now().difference(last) < const Duration(hours: 1)) {
+        _getUpdateReady();
         return update;
       }
     }
@@ -1557,9 +1559,108 @@ class AppState extends ChangeNotifier {
     settings
       ..updateCheckedAt = DateTime.now().millisecondsSinceEpoch
       ..pendingUpdate = found == null ? null : jsonEncode(found.toJson());
+    if (found?.build != update?.build) {
+      updateFile = null;
+      _downloadSkipped = false;
+    }
     update = found;
     notifyListeners();
+    _getUpdateReady();
     return found;
+  }
+
+  /// Whether this device downloads and installs updates itself (Android
+  /// builds that aren't from a store) and the release has a package for it.
+  bool get installsUpdates =>
+      updater != null && Updater.installsInApp && update?.apk != null;
+
+  /// The share of the update downloaded while it downloads, else null.
+  final updateProgress = ValueNotifier<double?>(null);
+
+  /// The update's package, downloaded whole and ready to install.
+  File? updateFile;
+
+  /// The package wasn't fetched by itself (mobile data, or it failed): it
+  /// downloads when the user asks.
+  bool _downloadSkipped = false;
+
+  /// Worth telling the user about: ready to install where Zapline installs
+  /// updates itself, at once elsewhere.
+  bool get updateReady =>
+      update != null &&
+      (!installsUpdates || updateFile != null || _downloadSkipped);
+
+  Future<File>? _downloading;
+
+  /// Downloads the update's package, once however often it is asked for.
+  Future<File> downloadUpdate() {
+    final u = updater, up = update;
+    if (u == null || up == null || !installsUpdates) {
+      return Future.error(StateError('No update to download'));
+    }
+    if (updateFile case final f?) return Future.value(f);
+    return _downloading ??= () async {
+      updateProgress.value = 0;
+      try {
+        final f = await u.download(
+          up,
+          onProgress: (d) => updateProgress.value = d,
+        );
+        if (update?.build == up.build) updateFile = f;
+        return f;
+      } finally {
+        _downloading = null;
+        updateProgress.value = null;
+        notifyListeners();
+      }
+    }();
+  }
+
+  /// Fetches a new release's package in the background over Wi-Fi or
+  /// Ethernet, so it installs at once when the user says so; tidies old
+  /// packages away when there is nothing to install.
+  void _getUpdateReady() {
+    final u = updater;
+    if (u == null || !Updater.installsInApp) return;
+    if (update == null) {
+      unawaited(u.clean().catchError((Object _) {}));
+      return;
+    }
+    if (!installsUpdates || updateFile != null || _downloading != null) return;
+    unawaited(() async {
+      try {
+        if (await u.metered()) throw StateError('metered');
+        await downloadUpdate();
+      } catch (_) {
+        _downloadSkipped = true;
+        notifyListeners();
+      }
+    }());
+  }
+
+  /// Android wanted Zapline allowed to install apps and opened its settings.
+  bool _awaitingInstallPermission = false;
+
+  /// Downloads the update if needed and hands it to Android's installer.
+  Future<UpdateInstall> installUpdate() =>
+      _installing ??= _installUpdate().whenComplete(() => _installing = null);
+  Future<UpdateInstall>? _installing;
+
+  Future<UpdateInstall> _installUpdate() async {
+    final file = await downloadUpdate();
+    final r = await updater!.install(file);
+    _awaitingInstallPermission = r == UpdateInstall.permission;
+    return r;
+  }
+
+  /// Back from Android's settings: if installing apps is now allowed, the
+  /// install goes on without asking again. Null when there was nothing to
+  /// go on with.
+  Future<UpdateInstall?> resumeUpdateInstall() async {
+    if (!_awaitingInstallPermission) return null;
+    _awaitingInstallPermission = false;
+    if (!await updater!.canInstall()) return null;
+    return installUpdate();
   }
 
   (int, _VodVisibility, _VodVisibility)? _vodCache;

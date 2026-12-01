@@ -3011,7 +3011,7 @@ abstract class AppLocalizations {
   /// No description provided for @updateAllowInstall.
   ///
   /// In en, this message translates to:
-  /// **'Allow Zapline to install apps, then come back and tap Update'**
+  /// **'Allow Zapline to install apps: the update goes on when you come back'**
   String get updateAllowInstall;
 
   /// No description provided for @updateFailed.
@@ -3019,6 +3019,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Update failed: {error}'**
   String updateFailed(String error);
+
+  /// No description provided for @updateHintReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded: tap to install it'**
+  String get updateHintReady;
+
+  /// No description provided for @updateInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get updateInstall;
+
+  /// No description provided for @updateReadyAnnounce.
+  ///
+  /// In en, this message translates to:
+  /// **'Zapline {version} is ready to install'**
+  String updateReadyAnnounce(String version);
+
+  /// No description provided for @updateInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing: Zapline closes, then open it again'**
+  String get updateInstalling;
 
   /// No description provided for @updateAnnounce.
   ///
