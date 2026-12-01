@@ -11,14 +11,17 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.provider.Settings
 import android.util.Rational
+import android.view.Display
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -70,7 +73,7 @@ class MainActivity : FlutterActivity() {
             }
         media3 = Media3Host(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
             .also {
-                it.frameRate = { rate -> matchFrameRate(rate) }
+                it.frameRate = { rate, done -> matchFrameRate(rate, done) }
                 flutterEngine.platformViewsController.registry
                     .registerViewFactory("zapline/media3-view", Media3ViewFactory(it))
             }
@@ -295,31 +298,82 @@ class MainActivity : FlutterActivity() {
     // same resolution, at a refresh that is a whole multiple of it (50 Hz
     // for 25 and 50 fps, 23.976 or 47.95 Hz for films). Null goes back to
     // the system's choice. Nothing happens if the TV offers no such mode.
-    private fun matchFrameRate(rate: Float?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val display = window.decorView.display ?: return
+    //
+    // A mode that already suits the rate is kept: zapping from a 25 fps
+    // channel to a 50 fps one leaves the TV as it is. True when the mode
+    // is changing: [done] is called once the display reports the new mode,
+    // or after 3 s if it never does (not every TV or Fire OS tells), and
+    // never before this returns.
+    private fun matchFrameRate(rate: Float?, done: () -> Unit): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val display = window.decorView.display ?: return false
         val attrs = window.attributes
         val wanted = if (rate == null) 0 else {
-            val now = display.mode
-            display.supportedModes
-                .filter {
-                    it.physicalWidth == now.physicalWidth &&
-                        it.physicalHeight == now.physicalHeight
-                }
-                .mapNotNull { m ->
-                    val ratio = m.refreshRate / rate
-                    val whole = Math.round(ratio)
-                    // Within 0.1 %: 59.94 Hz isn't 60 fps' match, 60 Hz is.
-                    if (whole >= 1 && Math.abs(ratio - whole) < 0.001f * whole) m to whole
-                    else null
-                }
-                // The fewest repeats of each frame: 24 Hz before 48 Hz.
-                .minByOrNull { it.second }
-                ?.first?.modeId ?: return
+            val modes = display.supportedModes
+            // What the screen shows, or is already changing to.
+            val now = modes.firstOrNull { it.modeId == attrs.preferredDisplayModeId }
+                ?: display.mode
+            fun repeats(m: Display.Mode): Int? {
+                val ratio = m.refreshRate / rate
+                val whole = Math.round(ratio)
+                // Within 0.1 %: 59.94 Hz isn't 60 fps' match, 60 Hz is.
+                return if (whole >= 1 && Math.abs(ratio - whole) < 0.001f * whole) whole
+                else null
+            }
+            if (repeats(now) != null) {
+                now.modeId
+            } else {
+                modes
+                    .filter {
+                        it.physicalWidth == now.physicalWidth &&
+                            it.physicalHeight == now.physicalHeight
+                    }
+                    .mapNotNull { m -> repeats(m)?.let { m to it } }
+                    // The fewest repeats of each frame: 24 Hz before 48 Hz.
+                    .minByOrNull { it.second }
+                    ?.first?.modeId ?: return false
+            }
         }
-        if (attrs.preferredDisplayModeId == wanted) return
+        if (attrs.preferredDisplayModeId == wanted) return false
+        // The system's own mode may suit the rate already: then it is only
+        // asked for, and closing the player gives the choice back.
+        val switching = rate != null && display.mode.modeId != wanted
         attrs.preferredDisplayModeId = wanted
         window.attributes = attrs
+        if (!switching) return false
+        awaitMode(display.displayId, wanted, done)
+        return true
+    }
+
+    // Ends the wait for a display mode at once, when a newer one starts.
+    private var modeWait: (() -> Unit)? = null
+
+    private fun awaitMode(displayId: Int, mode: Int, done: () -> Unit) {
+        modeWait?.invoke()
+        val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        val handler = Handler(mainLooper)
+        var finished = false
+        lateinit var listener: DisplayManager.DisplayListener
+        lateinit var finish: () -> Unit
+        finish = {
+            if (!finished) {
+                finished = true
+                dm.unregisterDisplayListener(listener)
+                handler.removeCallbacksAndMessages(null)
+                if (modeWait === finish) modeWait = null
+                done()
+            }
+        }
+        listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(id: Int) {}
+            override fun onDisplayRemoved(id: Int) {}
+            override fun onDisplayChanged(id: Int) {
+                if (id == displayId && dm.getDisplay(id)?.mode?.modeId == mode) finish()
+            }
+        }
+        dm.registerDisplayListener(listener, handler)
+        handler.postDelayed({ finish() }, 3_000)
+        modeWait = finish
     }
 
     private fun pipSupported(): Boolean =
