@@ -37,6 +37,9 @@ void main() {
         ),
       ),
     );
+    // The sync's own jobs (what lists are made from, before and after)
+    // aside: the list loads in one job.
+    jobs = 0;
     await tester.pumpWidget(ZaplineApp(state: state));
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);

@@ -342,7 +342,7 @@ class _ZaplineAppState extends State<ZaplineApp>
     switch (request['kind']) {
       case 'live':
         final id = request['channel'];
-        final all = state.channels();
+        final all = await state.allChannels();
         var i = all.indexWhere((c) => c.sourceId == source.id && c.id == id);
         final channels = i >= 0
             ? all
@@ -488,8 +488,9 @@ class _ZaplineAppState extends State<ZaplineApp>
         action: l.watch,
         onAction: channel == null
             ? null
-            : () {
-                final all = widget.state.channels();
+            : () async {
+                // Off screen for a large list.
+                final all = await widget.state.allChannels();
                 final i = widget.state.indexOfChannel(all, channel);
                 // In place of any player open: two would hold two decoders
                 // and two connections.

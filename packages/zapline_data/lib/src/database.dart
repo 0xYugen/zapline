@@ -743,6 +743,35 @@ class ZaplineDatabase {
       r['channel_key'] as String: r['guide_id'] as String,
   };
 
+  /// A number that changes when anything lists are made from changes:
+  /// the channels, their guide links (sources merge by them), hidden
+  /// groups and channels, the sources, films and series. Equal before and
+  /// after a sync, the lists already loaded still hold. Reads every row:
+  /// for another isolate.
+  int listsStamp() {
+    var h = 0;
+    for (final query in const [
+      'SELECT * FROM channels',
+      'SELECT * FROM epg_map',
+      'SELECT * FROM group_prefs',
+      'SELECT * FROM hidden_channels',
+      // Not when a source last synced, or its server's clock: they change
+      // at every sync and no list shows them.
+      'SELECT id, name FROM sources',
+      'SELECT * FROM movies',
+      'SELECT * FROM shows',
+      'SELECT * FROM playlist_episodes',
+    ]) {
+      var t = query.hashCode;
+      for (final r in _db.select(query)) {
+        // Summed, so the order rows come in doesn't matter.
+        t = (t + Object.hashAll(r.values)) & 0x3FFFFFFFFFFF;
+      }
+      h = Object.hash(h, t);
+    }
+    return h;
+  }
+
   /// One channel by its [channelKey] ("source/id"), or `null` when it is
   /// gone or [visibility] leaves it out. For reopening the last channel
   /// without loading the whole list.

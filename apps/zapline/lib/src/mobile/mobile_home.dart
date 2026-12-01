@@ -40,11 +40,13 @@ class _MobileHomeState extends State<MobileHome> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) offerFreeEpgIfUseful(context, widget.state);
       final last = widget.state.resumeChannel;
       if (!mounted || last == null) return;
-      final all = widget.state.channels();
+      // Off screen for a large list: the first screen shows meanwhile.
+      final all = await widget.state.allChannels();
+      if (!mounted) return;
       final i = widget.state.indexOfChannel(all, last);
       if (i >= 0) openPlayer(context, widget.state, all, i);
     });

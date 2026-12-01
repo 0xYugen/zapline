@@ -143,6 +143,8 @@ Future<R> _runOnIsolate<R>(String dbPath, R Function(ZaplineDatabase) job) =>
 
 GuideCoverage _rebuildLinks(ZaplineDatabase db) => db.rebuildGuideLinks();
 
+int _listsStamp(ZaplineDatabase db) => db.listsStamp();
+
 List<(Channel, Programme)> Function(ZaplineDatabase) _programmeSearch(
   String query,
   DateTime from,
@@ -269,7 +271,9 @@ class AppState extends ChangeNotifier {
         break;
       }
     }
-    _reload();
+    // Passwords change no list: the lists loading meanwhile still count
+    // (reloading here loaded every channel twice at each start).
+    _reload(lists: false);
     _hideOldCredentials();
     notifyListeners();
   }
@@ -335,8 +339,13 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
-  void _reload() {
-    version++;
+  /// Reads the sources and counts again. With [lists], the lists of
+  /// channels already loaded are dropped too ([version] goes up).
+  void _reload({bool lists = true}) {
+    if (lists) {
+      version++;
+      _listSettings = _listSettingsNow;
+    }
     sources = [
       for (final s in db.sources())
         s.password.isEmpty && _passwords.containsKey(s.id)
@@ -427,11 +436,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Redraws screens after a preference changed.
+  /// Redraws screens after a preference changed. Lists of channels load
+  /// again only when a preference they are made with changed.
   void settingsChanged() {
-    _reload();
+    _reload(lists: _listSettings != _listSettingsNow);
     notifyListeners();
   }
+
+  /// The preferences lists of channels are made with, when they last
+  /// loaded.
+  String? _listSettings;
+  String get _listSettingsNow => [
+    settings.mergeVersions,
+    settings.saveData,
+    settings.mergeSources,
+    jsonEncode(settings.versionChoices),
+    unlocked,
+  ].join('|');
 
   /// Redraws screens after a preference that changes no list (the picture
   /// size), without reloading the channels.
@@ -494,6 +515,31 @@ class AppState extends ChangeNotifier {
       );
     }
     return null;
+  }
+
+  /// Every channel, loaded off screen when the list is large: for what
+  /// needs the whole list after a tap or at start (resuming the last
+  /// channel), without holding up the screen while 50,000 rows load.
+  Future<List<Channel>> allChannels() async {
+    final ready = channelsReady(null);
+    if (ready != null) return ready;
+    final done = Completer<List<Channel>>();
+    void check() {
+      if (done.isCompleted) return;
+      // Loaded, or asked again after the lists were dropped meanwhile.
+      final list = channelsReady(null);
+      if (list != null) done.complete(list);
+    }
+
+    addListener(check);
+    try {
+      return await done.future.timeout(
+        const Duration(seconds: 30),
+        onTimeout: channels,
+      );
+    } finally {
+      removeListener(check);
+    }
   }
 
   final _lists = <String?, List<Channel>>{};
@@ -1076,7 +1122,7 @@ class AppState extends ChangeNotifier {
     _askAfterLink([c]);
     // Channels of several sources merge by their guide channel.
     if (_mergeOptions.acrossSources) _reload();
-    guideVersion.value++;
+    _guideChanged();
     notifyListeners();
   }
 
@@ -1089,7 +1135,7 @@ class AppState extends ChangeNotifier {
     }
     _askAfterLink([for (final (c, _) in links) c]);
     if (_mergeOptions.acrossSources) _reload();
-    guideVersion.value++;
+    _guideChanged();
     notifyListeners();
   }
 
@@ -1333,7 +1379,13 @@ class AppState extends ChangeNotifier {
       fetcher
           .fetch(source, c)
           .then((n) {
-            if (n > 0) _guideFetched();
+            if (n > 0) {
+              for (final v in versionsOf(c)) {
+                _fetchedKeys.add(ZaplineDatabase.channelKey(v));
+              }
+              _fetchedKeys.add(ZaplineDatabase.channelKey(c));
+              _guideFetched();
+            }
           }, onError: (Object _) {})
           .whenComplete(() {
             _guideRunning--;
@@ -1342,12 +1394,27 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Channels fetched since the guide was last said to have changed.
+  final _fetchedKeys = <String>{};
+
+  /// The channels (by key) whose programmes changed at the last
+  /// [guideVersion] change; `null` when any may have.
+  Set<String>? guideChangedKeys;
+
+  void _guideChanged([Set<String>? keys]) {
+    guideChangedKeys = keys;
+    guideVersion.value++;
+  }
+
   /// Redraws what shows programmes once for a burst of fetched channels.
   void _guideFetched() {
     _guideArrived ??= Timer(const Duration(milliseconds: 500), () {
       _guideArrived = null;
-      // Programmes only: channel lists and other screens stay as they are.
-      guideVersion.value++;
+      // Programmes only: channel lists and other screens stay as they are,
+      // and the guide loads again only these channels' rows.
+      final keys = {..._fetchedKeys};
+      _fetchedKeys.clear();
+      _guideChanged(keys);
     });
   }
 
@@ -1481,7 +1548,7 @@ class AppState extends ChangeNotifier {
         if (j != i) r,
       if (i < 0) Reminder(channelKey: key, start: p.start, title: p.title),
     ]);
-    guideVersion.value++;
+    _guideChanged();
     notifyListeners();
   }
 
@@ -2302,7 +2369,7 @@ class AppState extends ChangeNotifier {
     unawaited(
       _offScreen(_rebuildLinks).then((_) {
         _reload();
-        guideVersion.value++;
+        _guideChanged();
         notifyListeners();
       }, onError: (Object e) => debugPrint('Guide links not rebuilt: $e')),
     );
@@ -2321,6 +2388,15 @@ class AppState extends ChangeNotifier {
     syncingSourceId = s.id;
     syncProgress.value = const SyncProgress(SyncStage.channels);
     notifyListeners();
+    // What the lists are made from, before (read before the sync starts
+    // writing): a sync that changes nothing, most refreshes, then keeps
+    // the lists already loaded.
+    int? was;
+    try {
+      was = await _offScreen(_listsStamp);
+    } catch (_) {
+      // Not known: the lists load again afterwards.
+    }
     try {
       var shown = DateTime(0);
       final result = await syncRunner(s, (p) {
@@ -2348,11 +2424,19 @@ class AppState extends ChangeNotifier {
       db.setSetting('syncFailure:${s.id}', redactSecrets('$e'));
       rethrow;
     } finally {
+      int? now;
+      if (was != null) {
+        try {
+          now = await _offScreen(_listsStamp);
+        } catch (_) {
+          // Not known: loaded again.
+        }
+      }
       syncingSourceId = null;
       syncProgress.value = null;
       // Once: every reload redraws the open screens.
-      _reload();
-      guideVersion.value++;
+      _reload(lists: was == null || was != now);
+      _guideChanged();
       notifyListeners();
     }
   }

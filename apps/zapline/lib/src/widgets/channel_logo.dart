@@ -63,10 +63,19 @@ class LogoCache {
   static int _running = 0;
   static final _waiting = <Completer<void>>[];
 
+  /// Requests waiting at most: scrolling fast through a long list asks
+  /// for hundreds of logos the screen has long left; the oldest are let go
+  /// (asked again if their row shows again) instead of being downloaded
+  /// later, competing with the channel playing.
+  static const maxWaiting = 60;
+
   static Future<T> _gated<T>(Future<T> Function() fetch) async {
     if (_running >= parallel) {
       final turn = Completer<void>();
       _waiting.add(turn);
+      if (_waiting.length > maxWaiting) {
+        _waiting.removeAt(0).completeError(const _Dropped());
+      }
       await turn.future;
     } else {
       _running++;
@@ -138,8 +147,16 @@ class LogoCache {
       return override != null
           ? await _gated(() => override(url))
           : await _load(url, thumb);
-    } catch (_) {
-      _failed.add(url);
+    } catch (e) {
+      // Let go from the queue, or the network faltering a moment: worth
+      // asking again later. Only an answer that isn't a picture is final
+      // for the session.
+      if (e is! _Dropped &&
+          e is! TimeoutException &&
+          e is! SocketException &&
+          e is! http.ClientException) {
+        _failed.add(url);
+      }
       rethrow;
     }
   }
@@ -357,4 +374,9 @@ class _Initials extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A logo request let go from the download queue.
+class _Dropped implements Exception {
+  const _Dropped();
 }

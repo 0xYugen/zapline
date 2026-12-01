@@ -146,9 +146,11 @@ class _SearchScreenState extends State<SearchScreen> {
   /// On air: watch live. Over and in the archive: replay it. Still to
   /// come: its details, to be reminded. Otherwise the channel, live; Up
   /// and Down then zap through all channels from there.
-  void _openProgramme(Channel c, Programme p) {
+  Future<void> _openProgramme(Channel c, Programme p) async {
+    // Off screen for a large list.
+    final all = await widget.state.allChannels();
+    if (!mounted) return;
     final now = DateTime.now();
-    final all = widget.state.channels();
     final i = widget.state.indexOfChannel(all, c);
     final (list, index) = i >= 0 ? (all, i) : ([c], 0);
     if (p.start.isAfter(now)) {
