@@ -59,9 +59,10 @@ class Media3Host(private val context: Context, messenger: BinaryMessenger) :
 
     /**
      * Switches the screen to suit a frame rate (MainActivity), or back to
-     * its own mode with null.
+     * its own mode with null. True when the screen is changing mode: the
+     * function given is called once it has (or after a few seconds).
      */
-    var frameRate: ((Float?) -> Unit)? = null
+    var frameRate: ((Float?, () -> Unit) -> Boolean)? = null
     private var sink: EventChannel.EventSink? = null
 
     // Views made before their player (the two arrive on different
@@ -102,7 +103,7 @@ class Media3Host(private val context: Context, messenger: BinaryMessenger) :
                 context,
                 call.argument<Boolean>("background") == true,
                 if (call.argument<Boolean>("matchFrameRate") == true) {
-                    { rate -> frameRate?.invoke(rate) }
+                    { rate, done -> frameRate?.invoke(rate, done) ?: false }
                 } else null,
             ) { sink?.success(it) }
             sessions[id] = s
@@ -125,8 +126,8 @@ class Media3Host(private val context: Context, messenger: BinaryMessenger) :
                 },
             )
             "stop" -> s.player.stop()
-            "play" -> s.player.play()
-            "pause" -> s.player.pause()
+            "play" -> s.play(true)
+            "pause" -> s.play(false)
             "seek" -> s.player.seekTo((call.argument<Number>("ms") ?: 0).toLong())
             "setVolume" -> s.player.volume = (call.argument<Double>("value") ?: 1.0).toFloat()
             "setFit" -> s.setFit(call.argument<String>("fit") ?: "contain")
@@ -156,7 +157,7 @@ class Media3Session(
     private val id: Int,
     private val context: Context,
     background: Boolean,
-    private val frameRate: ((Float?) -> Unit)?,
+    private val frameRate: ((Float?, () -> Unit) -> Boolean)?,
     private val emit: (Map<String, Any?>) -> Unit,
 ) : Player.Listener {
 
@@ -206,7 +207,13 @@ class Media3Session(
     // and sources, as Media3 wants for a preloaded source to play.
     private val builder = DefaultPreloadManager.Builder(context, preloadControl)
         .setRenderersFactory(
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+                // FFmpeg's audio decoder (AC-3, E-AC-3, MPEG layer II)
+                // after the device's own: these play through the device's
+                // decoder, or untouched to the TV or amplifier, whenever
+                // it can; FFmpeg only stops a channel playing silent.
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         )
         .setMediaSourceFactory(
             Routing(sources, hls).setLoadErrorHandlingPolicy(DeadChannelPolicy())
@@ -302,6 +309,7 @@ class Media3Session(
 
     fun open(url: String, headers: Map<String, String>, startMs: Long) {
         firstFrame = false
+        holding = 0
         http.setUserAgent(headers["User-Agent"])
         http.setDefaultRequestProperties(headers.filterKeys { it != "User-Agent" })
         playingUrl = url
@@ -423,6 +431,16 @@ class Media3Session(
 
     private var rateAsked = 0f
 
+    /** Which hold for a display mode change is on; 0 for none. */
+    private var holding = 0
+    private var holds = 0
+
+    /** Play or pause asked from Dart: ends a hold for the display. */
+    fun play(on: Boolean) {
+        holding = 0
+        player.playWhenReady = on
+    }
+
     override fun onTracksChanged(tracks: Tracks) {
         // What of the stream this device can play: neither sound nor
         // picture means a black, silent screen that should count as failed.
@@ -449,7 +467,22 @@ class Media3Session(
         // Unknown (many TS streams don't say), or as asked already.
         if (rate <= 0f || rate == rateAsked) return
         rateAsked = rate
-        ask(rate)
+        // The TV goes dark a second or more while it changes mode: the
+        // channel waits for it rather than start with sound over a black
+        // screen, or a picture the TV then cuts.
+        val hold = ++holds
+        holding = hold
+        val switching = ask(rate) {
+            if (holding == hold) {
+                holding = 0
+                player.playWhenReady = true
+            }
+        }
+        if (switching && holding == hold) {
+            player.playWhenReady = false
+        } else if (holding == hold) {
+            holding = 0
+        }
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -479,7 +512,8 @@ class Media3Session(
     }
 
     fun release() {
-        if (rateAsked > 0f) frameRate?.invoke(null)
+        holding = 0
+        if (rateAsked > 0f) frameRate?.invoke(null) {}
         mediaSession?.let {
             PlaybackService.instance?.removeSession(it)
             // Stopped only if no newer session plays through it.

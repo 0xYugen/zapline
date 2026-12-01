@@ -8,6 +8,7 @@ where unavoidable, never GPL or "nonfree".
 | Platform | Player | Binary in the release | Licence | Linking |
 |---|---|---|---|---|
 | Android (phones, TVs) | Media3 / ExoPlayer, `video_player` | Java/Kotlin libraries from Maven | Apache-2.0 | Bundled in the APK |
+| Android (phones, TVs) | FFmpeg audio decoders (AC-3, E-AC-3, MP2, MP3) for Media3 | `libffmpegJNI.so`, built by tools/ffmpeg-android/build.sh | LGPL-2.1-or-later (details: THIRD_PARTY.md) | Shared library in the APK |
 | Windows | libmpv via media_kit | `libmpv-2.dll` (FFmpeg n6.0 inside) | LGPL-3.0-or-later | Dynamic: a separate DLL next to `zapline.exe` |
 | macOS | libmpv via media_kit | `libmpv-xcframeworks …macos-universal-video-default` | LGPL-2.1-or-later | Frameworks in the app bundle |
 | iOS | libmpv via media_kit | `libmpv-xcframeworks …ios-universal-video-default` | LGPL-2.1-or-later | See "iOS" below |
@@ -44,4 +45,5 @@ where unavoidable, never GPL or "nonfree".
 ## Not in any release
 
 - GPL builds of FFmpeg or mpv, and FFmpeg built with `--enable-nonfree`.
-- libmpv on Android (the APK dropped it: Media3 plays everything there).
+- libmpv on Android (the APK dropped it: Media3 plays everything there,
+  with FFmpeg only for the audio formats a device can't decode).

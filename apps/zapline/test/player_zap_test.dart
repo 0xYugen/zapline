@@ -264,11 +264,16 @@ void main() {
     expect(current, 1);
     expect(
       [for (final (i, u) in next) (i, u.pathSegments.last)],
-      [(0, '1.ts'), (2, '3.ts')],
+      // How many connections the provider allows isn't known (a plain
+      // list): only the next channel, where zapping mostly goes.
+      [(2, '3.ts')],
     );
 
-    // Watching, not zapping: they are let go.
-    await tester.pump(const Duration(seconds: 26));
+    // Watching, not zapping: let go when the native side would no longer
+    // play it anyway.
+    await tester.pump(const Duration(seconds: 9));
+    expect(engine.preloaded!.$2, isNotEmpty);
+    await tester.pump(const Duration(seconds: 2));
     expect(engine.preloaded!.$2, isEmpty);
   });
 

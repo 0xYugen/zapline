@@ -245,14 +245,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (!mounted || (allowed != null && allowed < 2)) return;
     final index = _index;
     Uri url(int i) => widget.state.playable(_channels[(i + n) % n]).streamUrl;
-    // Ranks around this one; with two channels both neighbours are one.
-    // Two connections: only the next one.
+    // Ranks around this one. Both neighbours only when the account is
+    // known to allow three connections; two, or a limit nobody told us
+    // (M3U lists, a panel that didn't answer): only the next one, which
+    // is where most zapping goes. With two channels both are one anyway.
     _engine.preload(index, [
-      if (allowed == null || allowed >= 3) (index - 1, url(index - 1)),
-      if (n > 2 || allowed == 2) (index + 1, url(index + 1)),
+      (index + 1, url(index + 1)),
+      if (n > 2 && allowed != null && allowed >= 3) (index - 1, url(index - 1)),
     ]);
+    // The native side won't play a preload older than 10 s (a live
+    // stream's first seconds are behind by then): its connection is let
+    // go at the same time instead of held for nothing.
     _preloadDrop?.cancel();
-    _preloadDrop = Timer(const Duration(seconds: 25), () {
+    _preloadDrop = Timer(const Duration(seconds: 10), () {
       if (mounted) _engine.preload(_index, const []);
     });
   }

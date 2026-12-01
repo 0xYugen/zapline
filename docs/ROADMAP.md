@@ -18,9 +18,9 @@ bugs. Part-time (20 h/week) roughly doubles them.
       Verified on the Android TV emulator: playback, zapping (1.5–2.6 s to
       remote test CDNs), error screen, ~107 MB PSS while playing HD.
       Android APK no longer ships libmpv (17 MB instead of 29 MB)
-- [ ] AC-3/E-AC-3/MP2 on Android: Media3 relies on the device's decoders;
-      `video_player` cannot load the Media3 FFmpeg extension. If real devices
-      lack them, write our own thin Media3 plugin
+- [x] AC-3/E-AC-3/MP2 on Android: Zapline's own Media3 player falls back
+      to Media3's FFmpeg audio decoder (LGPL build, four decoders, ~0.7 MB)
+      when the device has none (docs/THIRD_PARTY.md)
 - [x] Verify whether media_kit's prebuilt libmpv/FFmpeg binaries (desktop,
       iOS) are LGPL; otherwise build our own: they are (docs/BINARIES.md)
 - [x] Android release APKs (arm64, armv7, x86_64) built; tested on an
